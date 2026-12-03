@@ -132,35 +132,32 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
           : isLinux
           ? 'linux-x86_64'
           : 'windows-x86_64';
-        const fallbackFile = isAndroid
-          ? `LocalGravity_${latestTag}_arm64.apk`
-          : isMac
-          ? `LocalGravity_${latestTag}_universal.dmg`
-          : isLinux && runningAsAppImage
-          ? `LocalGravity_${latestTag}_${isArm64 ? 'aarch64' : 'amd64'}.AppImage`
-          : isLinux && isArm64
-          ? `LocalGravity_${latestTag}_arm64.deb`
-          : isLinux
-          ? `LocalGravity_${latestTag}_amd64.deb`
-          : `LocalGravity_${latestTag}_x64_en-US.msi`;
         const platform =
           manifest.platforms?.[platformKey] ||
           (isMac ? manifest.platforms?.['darwin-aarch64'] || manifest.platforms?.['darwin-x86_64'] : undefined);
-        let resolvedUrl: string = platform?.url || `${apiBaseUrl}/api/updater/download/${fallbackFile}`;
-        if (isLinux && !runningAsAppImage && /\.AppImage(?:\.tar\.gz)?(?:$|\?)/i.test(resolvedUrl)) {
-          resolvedUrl = resolvedUrl.replace(
-            /LocalGravity_[^/?#]+\.AppImage(?:\.tar\.gz)?/i,
-            `LocalGravity_${latestTag}_${isArm64 ? 'arm64' : 'amd64'}.deb`
-          );
+        // Only advertise an update if this platform's artifact is actually published in the manifest
+        if (platform?.url) {
+          let resolvedUrl: string = platform.url;
+          if (isMac && /\.app\.tar\.gz(?:$|\?)/i.test(resolvedUrl)) {
+            resolvedUrl = resolvedUrl.replace(
+              /LocalGravity\.app\.tar\.gz/i,
+              `LocalGravity_${latestTag}_universal.dmg`
+            );
+          } else if (isLinux && !runningAsAppImage && /\.AppImage(?:\.tar\.gz)?(?:$|\?)/i.test(resolvedUrl)) {
+            resolvedUrl = resolvedUrl.replace(
+              /LocalGravity_[^/?#]+\.AppImage(?:\.tar\.gz)?/i,
+              `LocalGravity_${latestTag}_${isArm64 ? 'arm64' : 'amd64'}.deb`
+            );
+          }
+          return {
+            available: true,
+            version: latestTag,
+            currentVersion,
+            body: manifest.notes || '',
+            date: manifest.pub_date,
+            downloadUrl: resolvedUrl,
+          };
         }
-        return {
-          available: true,
-          version: latestTag,
-          currentVersion,
-          body: manifest.notes || '',
-          date: manifest.pub_date,
-          downloadUrl: resolvedUrl,
-        };
       }
     }
   } catch (brainErr) {
@@ -176,12 +173,21 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
       const data = await res.json();
       const latestTag = data.tag_name?.replace(/^v/, '') || '';
       const isNewer = compareSemver(latestTag, currentVersion) > 0;
-      const apkAsset =
-        isAndroid && Array.isArray(data.assets)
-          ? data.assets.find(
-              (a: any) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk')
-            )
-          : null;
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const apkAsset = isAndroid
+        ? assets.find((a: any) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk'))
+        : null;
+      const dmgAsset = isMac
+        ? assets.find((a: any) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.dmg'))
+        : null;
+
+      // On Tauri Desktop, only advertise an update if the platform installer asset is actually attached
+      if (isTauri && isMac && !dmgAsset) {
+        return { available: false, currentVersion };
+      }
+      if (isTauri && isAndroid && !apkAsset) {
+        return { available: false, currentVersion };
+      }
 
       return {
         available: isNewer,
@@ -189,7 +195,7 @@ export async function checkForAppUpdates(): Promise<UpdateInfo> {
         currentVersion,
         body: data.body || '',
         date: data.published_at,
-        downloadUrl: apkAsset?.browser_download_url || data.html_url,
+        downloadUrl: apkAsset?.browser_download_url || dmgAsset?.browser_download_url || data.html_url,
       };
     }
   } catch (webErr) {
@@ -278,9 +284,10 @@ export async function downloadAndApplyUpdate(
     return;
   }
 
-  // On macOS Desktop, only use install_dmg_update when no native updateHandle exists or when URL is a .dmg.
+  // On macOS Desktop, only use install_dmg_update when downloadUrl is actually a .dmg image
+  // (or when no native updateHandle exists and we have a .dmg URL).
   // When updateHandle is present with a .tar.gz updater bundle + .sig, let Tauri's cryptographic updater handle it below.
-  if (isTauri && isMac && downloadUrl && (/\.dmg(?:$|\?)/i.test(downloadUrl) || !updateHandle)) {
+  if (isTauri && isMac && downloadUrl && /\.dmg(?:$|\?)/i.test(downloadUrl)) {
     onProgress?.({
       status: 'started',
       downloadedBytes: 0,
