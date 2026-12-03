@@ -20,6 +20,8 @@ export function registerThreadRoutes(ctx: RouteContext): void {
     app,
     repoRoot,
     db,
+    tools,
+    artifactMgr,
     activeAbortControllers,
     activeTurns,
     attachmentManager,
@@ -32,6 +34,22 @@ export function registerThreadRoutes(ctx: RouteContext): void {
   app.get('/api/threads', async (req) => {
     const { project_id } = (req.query || {}) as { project_id?: string };
     return { threads: db.listThreads(project_id) };
+  });
+
+  app.get('/api/threads/search', async (req) => {
+    const { q, limit, exclude_thread_id } = (req.query || {}) as {
+      q?: string;
+      limit?: string;
+      exclude_thread_id?: string;
+    };
+    const query = String(q || '').trim();
+    if (!query) return { query: '', results: [] };
+    const results = db.searchSessionHistory(
+      query,
+      Math.max(1, Math.min(30, Number(limit || 10) || 10)),
+      exclude_thread_id
+    );
+    return { query, results };
   });
 
   app.post('/api/threads', async (req) => {
@@ -86,8 +104,78 @@ export function registerThreadRoutes(ctx: RouteContext): void {
     const { id } = req.params as { id: string };
     await stopGenerationHandler(id);
     db.deleteThread(id);
+    try {
+      tools?.getSpillStore?.()?.cleanupThreadSpills(id);
+    } catch {}
+    try {
+      const uploadsDir = path.join(repoRoot, '.runtime', 'uploads', id);
+      if (fs.existsSync(uploadsDir)) {
+        fs.rmSync(uploadsDir, { recursive: true, force: true });
+      }
+    } catch {}
     broadcastSync({ type: 'THREAD_DELETED', payload: { threadId: id } });
     return { deleted: true };
+  });
+
+  app.get('/api/threads/:id/export', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { format } = (req.query || {}) as { format?: string };
+    const thread = db.getThread(id);
+    if (!thread) {
+      return reply.status(404).send({ error: `Thread ${id} not found` });
+    }
+    const messages = db.listMessages(id);
+    const artifacts = artifactMgr ? artifactMgr.listArtifacts(id) : [];
+    const safeSlug =
+      thread.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 48) || id;
+
+    if (String(format || '').toLowerCase() === 'md') {
+      const mdLines: string[] = [
+        `# ${thread.title}`,
+        ``,
+        `- **Thread ID:** \`${thread.id}\``,
+        `- **Model Tier:** \`${thread.active_model_tier}\``,
+        `- **Exported:** ${new Date().toISOString()}`,
+        ``,
+        `---`,
+        ``,
+      ];
+      for (const m of messages) {
+        mdLines.push(`## ${m.role.toUpperCase()} (${m.created_at})`);
+        mdLines.push('');
+        if (m.thinking_content?.trim()) {
+          mdLines.push(`<details><summary>Thinking</summary>\n\n${m.thinking_content}\n\n</details>\n`);
+        }
+        mdLines.push(m.content || '*(empty)*');
+        if (Array.isArray(m.tool_executions) && m.tool_executions.length > 0) {
+          mdLines.push('');
+          mdLines.push('### Tool Executions');
+          for (const te of m.tool_executions) {
+            mdLines.push(`- \`${te.tool_name}\` (${te.status}, exit=${te.exit_code ?? 'null'}, ${te.duration_ms}ms)`);
+          }
+        }
+        mdLines.push('', '---', '');
+      }
+      return reply
+        .header('Content-Type', 'text/markdown; charset=utf-8')
+        .header('Content-Disposition', `attachment; filename="${safeSlug}.md"`)
+        .send(mdLines.join('\n'));
+    }
+
+    const bundle = {
+      exportedAt: new Date().toISOString(),
+      thread,
+      messages,
+      artifacts,
+    };
+    return reply
+      .header('Content-Type', 'application/json; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${safeSlug}.json"`)
+      .send(JSON.stringify(bundle, null, 2));
   });
 
   app.post('/api/threads/:id/clear', async (req) => {

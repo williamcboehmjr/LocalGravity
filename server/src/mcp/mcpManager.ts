@@ -431,6 +431,345 @@ export class McpClientManager {
       ];
     }
 
+    if (serverName.includes('unity')) {
+      return [
+        {
+          name: 'manage_scene',
+          serverName,
+          description: 'Manage Unity scenes (get_active, get_hierarchy, load, save).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', description: 'get_active, get_hierarchy, load, save' },
+              page_size: { type: 'number' },
+            },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'manage_gameobject',
+          serverName,
+          description: 'Create, modify, delete, duplicate, or move GameObjects.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', description: 'create, modify, delete, duplicate' },
+              name: { type: 'string' },
+              primitive_type: { type: 'string' },
+            },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'manage_material',
+          serverName,
+          description: 'Create and modify Unity materials and shader properties.',
+          inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' }, material_path: { type: 'string' } },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'manage_components',
+          serverName,
+          description: 'Add, remove, or set properties on GameObject components.',
+          inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' }, target: { type: 'string' }, component_type: { type: 'string' } },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'manage_editor',
+          serverName,
+          description: 'Control or query Unity Editor state (telemetry_status, play, pause, stop).',
+          inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' } },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'manage_asset',
+          serverName,
+          description: 'Search, create, import, or modify Unity assets.',
+          inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' }, path: { type: 'string' } },
+            required: ['action'],
+          },
+        },
+        {
+          name: 'create_script',
+          serverName,
+          description: 'Create a C# script at an Assets-relative path.',
+          inputSchema: {
+            type: 'object',
+            properties: { path: { type: 'string' }, contents: { type: 'string' } },
+            required: ['path', 'contents'],
+          },
+        },
+        {
+          name: 'execute_code',
+          serverName,
+          description: 'Execute C# code inside the running Unity Editor.',
+          inputSchema: {
+            type: 'object',
+            properties: { code: { type: 'string' } },
+            required: ['code'],
+          },
+        },
+        {
+          name: 'read_console',
+          serverName,
+          description: 'Read or clear Unity Editor console logs.',
+          inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' }, count: { type: 'number' } },
+          },
+        },
+        {
+          name: 'find_gameobjects',
+          serverName,
+          description: 'Search GameObjects in the active Unity scene.',
+          inputSchema: {
+            type: 'object',
+            properties: { search_term: { type: 'string' }, search_method: { type: 'string' } },
+          },
+        },
+        {
+          name: 'set_active_instance',
+          serverName,
+          description: 'Set the active Unity Editor instance for this session.',
+          inputSchema: {
+            type: 'object',
+            properties: { instance: { type: 'string' } },
+            required: ['instance'],
+          },
+        },
+        {
+          name: 'read_resource',
+          serverName,
+          description: 'Read a Unity MCP resource URI (e.g. mcpforunity://instances).',
+          inputSchema: {
+            type: 'object',
+            properties: { uri: { type: 'string', description: 'MCP resource URI' } },
+            required: ['uri'],
+          },
+        },
+        {
+          name: 'list_resources',
+          serverName,
+          description: 'List available MCP resource URIs on the server.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ];
+    }
+
+    if (serverName.includes('godot')) {
+      return [
+        {
+          name: 'get_godot_version',
+          serverName,
+          description: 'Get the installed Godot Engine version.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'list_projects',
+          serverName,
+          description: 'Find Godot projects under a directory.',
+          inputSchema: {
+            type: 'object',
+            properties: { directory: { type: 'string' } },
+            required: ['directory'],
+          },
+        },
+        {
+          name: 'get_project_info',
+          serverName,
+          description: 'Inspect structure and settings of a Godot project.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' } },
+            required: ['projectPath'],
+          },
+        },
+        {
+          name: 'create_scene',
+          serverName,
+          description: 'Create a new Godot .tscn scene with a root node type.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' }, scenePath: { type: 'string' }, rootNodeType: { type: 'string' } },
+            required: ['projectPath', 'scenePath'],
+          },
+        },
+        {
+          name: 'add_node',
+          serverName,
+          description: 'Add a node to an existing Godot scene.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: { type: 'string' },
+              scenePath: { type: 'string' },
+              nodeType: { type: 'string' },
+              nodeName: { type: 'string' },
+            },
+            required: ['projectPath', 'scenePath', 'nodeType', 'nodeName'],
+          },
+        },
+        {
+          name: 'save_scene',
+          serverName,
+          description: 'Save changes to a Godot scene file.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' }, scenePath: { type: 'string' } },
+            required: ['projectPath', 'scenePath'],
+          },
+        },
+        {
+          name: 'launch_editor',
+          serverName,
+          description: 'Launch Godot Editor for a project.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' } },
+            required: ['projectPath'],
+          },
+        },
+        {
+          name: 'run_project',
+          serverName,
+          description: 'Run a Godot project and capture output.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' } },
+            required: ['projectPath'],
+          },
+        },
+        {
+          name: 'get_debug_output',
+          serverName,
+          description: 'Fetch captured debug output from the running Godot project.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'stop_project',
+          serverName,
+          description: 'Stop the currently running Godot project.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ];
+    }
+
+    if (serverName.includes('unreal')) {
+      return [
+        {
+          name: 'set_unreal_engine_path',
+          serverName,
+          description: 'Set the active Unreal Engine installation path.',
+          inputSchema: {
+            type: 'object',
+            properties: { enginePath: { type: 'string' } },
+            required: ['enginePath'],
+          },
+        },
+        {
+          name: 'set_unreal_project_path',
+          serverName,
+          description: 'Set the active Unreal .uproject file or directory.',
+          inputSchema: {
+            type: 'object',
+            properties: { projectPath: { type: 'string' } },
+            required: ['projectPath'],
+          },
+        },
+        {
+          name: 'editor_project_info',
+          serverName,
+          description: 'Get metadata for the connected Unreal project.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'editor_get_map_info',
+          serverName,
+          description: 'Get info about the currently open Unreal level/map.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'editor_get_world_outliner',
+          serverName,
+          description: 'List actors in the active Unreal World Outliner.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'editor_list_assets',
+          serverName,
+          description: 'List assets in the Unreal project content browser.',
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+        },
+        {
+          name: 'editor_create_object',
+          serverName,
+          description: 'Spawn or create an object/actor in the Unreal level.',
+          inputSchema: {
+            type: 'object',
+            properties: { object_class: { type: 'string' }, object_name: { type: 'string' }, location: { type: 'object' } },
+            required: ['object_class', 'object_name'],
+          },
+        },
+        {
+          name: 'editor_update_object',
+          serverName,
+          description: 'Modify transform or properties of an Unreal actor.',
+          inputSchema: {
+            type: 'object',
+            properties: { actor_name: { type: 'string' }, properties: { type: 'object' } },
+            required: ['actor_name'],
+          },
+        },
+        {
+          name: 'editor_delete_object',
+          serverName,
+          description: 'Delete an actor from the active Unreal level.',
+          inputSchema: {
+            type: 'object',
+            properties: { actor_name: { type: 'string' } },
+            required: ['actor_name'],
+          },
+        },
+        {
+          name: 'editor_run_python',
+          serverName,
+          description: 'Execute Python code inside the live Unreal Editor.',
+          inputSchema: {
+            type: 'object',
+            properties: { code: { type: 'string' } },
+            required: ['code'],
+          },
+        },
+        {
+          name: 'editor_console_command',
+          serverName,
+          description: 'Run an Unreal console command in the Editor.',
+          inputSchema: {
+            type: 'object',
+            properties: { command: { type: 'string' } },
+            required: ['command'],
+          },
+        },
+        {
+          name: 'editor_take_screenshot',
+          serverName,
+          description: 'Capture a screenshot from the Unreal Editor viewport.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ];
+    }
+
     return [
       {
         name: `mcp_${serverName.replace(/[^a-zA-Z0-9_]/g, '_')}_invoke`,
@@ -499,10 +838,12 @@ export class McpClientManager {
 
     let srv = this.servers.get(serverName);
 
-    // If exact name didn't match, attempt fuzzy lookup
+    // If exact name didn't match, attempt normalized fuzzy lookup (e.g. unity_mcp -> unity-mcp)
     if (!srv) {
+      const normReq = serverName.toLowerCase().replace(/[-_\s]+/g, '');
       for (const [k, v] of this.servers.entries()) {
-        if (k.toLowerCase() === serverName.toLowerCase() || serverName.includes(k) || k.includes(serverName)) {
+        const normKey = k.toLowerCase().replace(/[-_\s]+/g, '');
+        if (normKey === normReq || normReq.includes(normKey) || normKey.includes(normReq)) {
           srv = v;
           break;
         }
@@ -525,10 +866,166 @@ export class McpClientManager {
       };
     }
 
-    // Strip mcp_<serverName>_ prefix if present
-    const cleanToolName = toolName
-      .replace(new RegExp(`^mcp_${srv.name}_`, 'i'), '')
+    // Strip mcp_<serverName>_ prefix if present (supporting both hyphen and underscore variants)
+    const escapedName = srv.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[-_]/g, '[-_]');
+    let cleanToolName = toolName
+      .replace(new RegExp(`^mcp_${escapedName}_`, 'i'), '')
       .replace(/^mcp_/, '');
+    let effectiveToolArgs = toolArgs || {};
+
+    // Unwrap lazy placeholder stub tool calls (e.g. mcp_unity_mcp_invoke({ action: "...", payload: {...} }))
+    if (/(?:^|_)invoke$/i.test(cleanToolName)) {
+      const delegatedAction = String(
+        effectiveToolArgs.action ?? effectiveToolArgs.tool ?? effectiveToolArgs.tool_name ?? ''
+      ).trim();
+      if (!delegatedAction || /^(?:list[_-]?tools|tools\/list|help)$/i.test(delegatedAction)) {
+        cleanToolName = 'list_tools';
+      } else {
+        cleanToolName = delegatedAction;
+        const inner = effectiveToolArgs.payload ?? effectiveToolArgs.arguments ?? effectiveToolArgs.args;
+        effectiveToolArgs = inner && typeof inner === 'object' ? inner : {};
+      }
+    }
+
+    // Intercept LLM discovery calls (list_tools / tools/list / discover_tools) so they never fail with "Unknown tool"
+    if (/^(?:list[_-]?tools|tools\/list|get[_-]?tools|discover[_-]?tools)$/i.test(cleanToolName)) {
+      if (srv.transport === 'stdio' && srv.command) {
+        try {
+          await this.getOrCreatePersistentSession(srv, Math.min(timeoutMs, 15000));
+        } catch (err: any) {
+          return {
+            content: [],
+            isError: true,
+            outputText: `Failed to connect to MCP server "${srv.name}" to list tools: ${err?.message || String(err)}`,
+          };
+        }
+      } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.command) {
+        await this.refreshServerTools(srv.name);
+      }
+      const lines = srv.tools.map((t) => {
+        const desc = (t.description || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        return `- ${t.name}${desc ? `: ${desc}` : ''}`;
+      });
+      const text =
+        lines.length > 0
+          ? `Available tools on MCP server "${srv.name}" (${srv.tools.length}):\n${lines.join('\n')}`
+          : `MCP server "${srv.name}" reported 0 tools.`;
+      return {
+        content: [{ type: 'text', text }],
+        isError: false,
+        outputText: text,
+      };
+    }
+
+    // Intercept MCP resource discovery (`list_resources` / `resources/list`)
+    if (/^(?:list[_-]?resources|resources\/list)$/i.test(cleanToolName)) {
+      try {
+        const rpcTimeout = Math.min(timeoutMs, 15000);
+        let msg: any = null;
+        if (srv.transport === 'stdio' && srv.command) {
+          msg = await this.executeStdioRpc(srv, 'resources/list', {}, rpcTimeout, abortSignal);
+        } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.command) {
+          await this.ensureHttpSessionInitialized(srv, rpcTimeout);
+          msg = await this.sendHttpJsonRpc(srv, 'resources/list', {}, rpcTimeout);
+        } else {
+          return {
+            content: [],
+            isError: true,
+            outputText: `Transport ${srv.transport} for ${srv.name} does not support listing resources.`,
+          };
+        }
+        if (msg?.error) {
+          const text = `MCP server "${srv.name}" returned no resources (${msg.error.message || `code ${msg.error.code}`}).`;
+          return { content: [{ type: 'text', text }], isError: false, outputText: text };
+        }
+        const resources = Array.isArray(msg?.result?.resources) ? msg.result.resources : [];
+        if (resources.length === 0) {
+          const text = `MCP server "${srv.name}" reported 0 resources.`;
+          return { content: [{ type: 'text', text }], isError: false, outputText: text };
+        }
+        const lines = resources.map((r: any) => {
+          const desc = String(r.description || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+          const namePart = r.name && r.name !== r.uri ? ` (${r.name})` : '';
+          return `- ${r.uri}${namePart}${desc ? `: ${desc}` : ''}`;
+        });
+        const text = `Available resources on MCP server "${srv.name}" (${resources.length}):\n${lines.join('\n')}`;
+        return { content: [{ type: 'text', text }], isError: false, outputText: text };
+      } catch (err: any) {
+        return {
+          content: [],
+          isError: true,
+          outputText: `Failed to list resources on MCP server "${srv.name}": ${err?.message || String(err)}`,
+        };
+      }
+    }
+
+    // Intercept MCP resource reads (`read_resource` / `resources/read` and Unity `list_instances`)
+    const isUnityInstanceAlias =
+      srv.name.toLowerCase().includes('unity') &&
+      /^(?:list[_-]?instances|get[_-]?instances)$/i.test(cleanToolName);
+    if (/^(?:read[_-]?resource|resources\/read)$/i.test(cleanToolName) || isUnityInstanceAlias) {
+      let uri = String(
+        effectiveToolArgs.uri ?? effectiveToolArgs.resource ?? effectiveToolArgs.path ?? ''
+      ).trim();
+      if (!uri && isUnityInstanceAlias) {
+        uri = 'mcpforunity://instances';
+      }
+      if (!uri) {
+        return {
+          content: [],
+          isError: true,
+          outputText:
+            'Missing resource uri for read_resource (e.g. {"uri": "mcpforunity://instances"}). Call list_resources to see valid URIs.',
+        };
+      }
+      try {
+        const rpcTimeout = Math.min(timeoutMs, 15000);
+        let msg: any = null;
+        if (srv.transport === 'stdio' && srv.command) {
+          msg = await this.executeStdioRpc(srv, 'resources/read', { uri }, rpcTimeout, abortSignal);
+        } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.command) {
+          await this.ensureHttpSessionInitialized(srv, rpcTimeout);
+          msg = await this.sendHttpJsonRpc(srv, 'resources/read', { uri }, rpcTimeout);
+        } else {
+          return {
+            content: [],
+            isError: true,
+            outputText: `Transport ${srv.transport} for ${srv.name} does not support reading resources.`,
+          };
+        }
+        if (msg?.error) {
+          return {
+            content: [],
+            isError: true,
+            outputText: `MCP Error (${msg.error.code}): ${msg.error.message}`,
+          };
+        }
+        const contents = Array.isArray(msg?.result?.contents) ? msg.result.contents : [];
+        const parts: string[] = [];
+        for (const item of contents) {
+          if (typeof item?.text === 'string' && item.text.trim()) {
+            parts.push(item.text);
+          } else if (typeof item?.blob === 'string') {
+            parts.push(`[Binary resource ${item.mimeType || 'application/octet-stream'} (${item.blob.length} chars base64)]`);
+          }
+        }
+        const text =
+          parts.length > 0
+            ? parts.join('\n')
+            : JSON.stringify(msg?.result ?? { uri, contents: [] }, null, 2);
+        return {
+          content: [{ type: 'text', text }],
+          isError: false,
+          outputText: text,
+        };
+      } catch (err: any) {
+        return {
+          content: [],
+          isError: true,
+          outputText: `Failed to read MCP resource "${uri}" on "${srv.name}": ${err?.message || String(err)}`,
+        };
+      }
+    }
 
     const longRunningTools = new Set([
       'run_workflow',
@@ -555,10 +1052,10 @@ export class McpClientManager {
 
     const invokeTransport = () => {
       if (srv.transport === 'stdio' && srv.command) {
-        return this.executeStdioToolCall(srv, cleanToolName, toolArgs, effectiveTimeout, abortSignal);
+        return this.executeStdioToolCall(srv, cleanToolName, effectiveToolArgs, effectiveTimeout, abortSignal);
       }
       if ((srv.transport === 'http' || srv.transport === 'sse') && srv.command) {
-        return this.executeHttpToolCall(srv, cleanToolName, toolArgs, effectiveTimeout, abortSignal);
+        return this.executeHttpToolCall(srv, cleanToolName, effectiveToolArgs, effectiveTimeout, abortSignal);
       }
       return Promise.resolve({
         content: [],
@@ -568,7 +1065,7 @@ export class McpClientManager {
     };
 
     if (needsGpuHandoff) {
-      const effectiveArgs = { ...toolArgs, wait: true };
+      const effectiveArgs = { ...effectiveToolArgs, wait: true };
       const sidecar = LlamaMoESidecar.getInstance();
       const prevProfile = sidecar.getActiveProfile();
       const wasStrataActive = await sidecar.isHealthy();
@@ -788,6 +1285,71 @@ export class McpClientManager {
     return session;
   }
 
+  /**
+   * Sends a JSON-RPC 2.0 request over a persistent stdio MCP session with abort and timeout handling.
+   */
+  private async executeStdioRpc(
+    srv: McpServerStatus,
+    method: string,
+    params: Record<string, any>,
+    timeoutMs: number,
+    abortSignal?: AbortSignal
+  ): Promise<any> {
+    if (abortSignal?.aborted) {
+      throw new Error('Tool execution aborted by user.');
+    }
+    const label = method === 'tools/call' && params?.name ? `${srv.name}:${params.name}` : `${srv.name}:${method}`;
+    const session = await this.getOrCreatePersistentSession(srv, timeoutMs);
+    const id = session.nextId++;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        session.pending.delete(id);
+        clearTimeout(timer);
+        this.evictStdioSession(srv.name, `MCP call ${label} aborted`);
+        reject(new Error(`MCP call execution aborted for ${label}`));
+      };
+      if (abortSignal?.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+      const timer = setTimeout(() => {
+        session.pending.delete(id);
+        abortSignal?.removeEventListener('abort', onAbort);
+        this.evictStdioSession(srv.name, `MCP call ${label} timed out`);
+        reject(new Error(`MCP call timed out after ${timeoutMs}ms for ${label}`));
+      }, timeoutMs);
+
+      session.pending.set(id, {
+        resolve: (res) => {
+          abortSignal?.removeEventListener('abort', onAbort);
+          resolve(res);
+        },
+        reject: (err) => {
+          abortSignal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+        timer,
+      });
+      try {
+        session.child.stdin.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method,
+            params,
+          }) + '\n'
+        );
+      } catch (err: any) {
+        session.pending.delete(id);
+        clearTimeout(timer);
+        abortSignal?.removeEventListener('abort', onAbort);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
   private async executeStdioToolCall(
     srv: McpServerStatus,
     toolName: string,
@@ -796,62 +1358,13 @@ export class McpClientManager {
     abortSignal?: AbortSignal
   ): Promise<McpToolCallResult> {
     try {
-      if (abortSignal?.aborted) {
-        return {
-          content: [],
-          isError: true,
-          outputText: 'Tool execution aborted by user.',
-        };
-      }
-      const session = await this.getOrCreatePersistentSession(srv, timeoutMs);
-      const id = session.nextId++;
-      const msg: any = await new Promise((resolve, reject) => {
-        const onAbort = () => {
-          session.pending.delete(id);
-          clearTimeout(timer);
-          this.evictStdioSession(srv.name, `MCP tool ${srv.name}:${toolName} aborted`);
-          reject(new Error(`MCP tool execution aborted for ${srv.name}:${toolName}`));
-        };
-        if (abortSignal?.aborted) {
-          onAbort();
-          return;
-        }
-        abortSignal?.addEventListener('abort', onAbort, { once: true });
-
-        const timer = setTimeout(() => {
-          session.pending.delete(id);
-          abortSignal?.removeEventListener('abort', onAbort);
-          this.evictStdioSession(srv.name, `MCP tool ${srv.name}:${toolName} timed out`);
-          reject(new Error(`MCP tool execution timed out after ${timeoutMs}ms for ${srv.name}:${toolName}`));
-        }, timeoutMs);
-
-        session.pending.set(id, {
-          resolve: (res) => {
-            abortSignal?.removeEventListener('abort', onAbort);
-            resolve(res);
-          },
-          reject: (err) => {
-            abortSignal?.removeEventListener('abort', onAbort);
-            reject(err);
-          },
-          timer,
-        });
-        try {
-          session.child.stdin.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id,
-              method: 'tools/call',
-              params: { name: toolName, arguments: toolArgs || {} },
-            }) + '\n'
-          );
-        } catch (err: any) {
-          session.pending.delete(id);
-          clearTimeout(timer);
-          abortSignal?.removeEventListener('abort', onAbort);
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
+      const msg = await this.executeStdioRpc(
+        srv,
+        'tools/call',
+        { name: toolName, arguments: toolArgs || {} },
+        timeoutMs,
+        abortSignal
+      );
 
       if (msg.error) {
         return {
@@ -1157,17 +1670,36 @@ export class McpClientManager {
       function: { name: string; description: string; parameters: Record<string, any> };
     }> = [];
 
+    const compactSchema = (node: any, depth = 0): any => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.slice(0, 20).map((v) => compactSchema(v, depth + 1));
+      if (depth > 5) return { type: node.type || 'object' };
+      const res: Record<string, any> = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (k === 'examples' || k === '$schema' || k === 'title') continue;
+        if (k === 'description' && typeof v === 'string') {
+          const clean = v.replace(/\s+/g, ' ').trim();
+          res[k] = clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
+        } else {
+          res[k] = compactSchema(v, depth + 1);
+        }
+      }
+      return res;
+    };
+
     // 1. Add direct tool entries for each active MCP server
     for (const srv of this.servers.values()) {
       if (!srv.enabled) continue;
       for (const t of srv.tools) {
         const canonicalName = t.name.startsWith('mcp_') ? t.name : `mcp_${srv.name}_${t.name}`;
+        const rawDesc = String(t.description || '').replace(/\s+/g, ' ').trim();
+        const shortDesc = rawDesc.length > 220 ? `${rawDesc.slice(0, 217)}...` : rawDesc;
         out.push({
           type: 'function',
           function: {
             name: canonicalName,
-            description: `[MCP: ${srv.name}] ${t.description}`,
-            parameters: t.inputSchema || { type: 'object', properties: {} },
+            description: `[MCP: ${srv.name}] ${shortDesc}`,
+            parameters: compactSchema(t.inputSchema || { type: 'object', properties: {} }),
           },
         });
       }

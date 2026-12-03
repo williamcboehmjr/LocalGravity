@@ -12,6 +12,8 @@ import { LspDiagnosticsManager } from './lspManager.js';
 import { PermissionEngine } from './permissionEngine.js';
 import { getPathsConfig } from '../core/pathsConfig.js';
 import { captureWindowsScreen } from './handlers/visionTools.js';
+import { SpillStore } from './spillStore.js';
+import { resolveToolDeadlineMs, withToolDeadline } from './toolGuards.js';
 import {
   truncateSafeOutput,
   type ToolExecutionContext,
@@ -24,6 +26,7 @@ export { truncateSafeOutput };
 export { BUILTIN_TOOLS_SCHEMA } from './builtinToolsSchema.js';
 
 export class BuiltinToolExecutor {
+  private repoRoot: string;
   private db: LocalGravityDB;
   private terminal: SharedTerminalManager;
   private mcp?: McpClientManager;
@@ -31,6 +34,7 @@ export class BuiltinToolExecutor {
   private attachmentManager?: AttachmentManager;
   private lsp = new LspDiagnosticsManager();
   private permissions: PermissionEngine;
+  private spillStore: SpillStore;
 
   constructor(
     db: LocalGravityDB,
@@ -40,16 +44,22 @@ export class BuiltinToolExecutor {
     attachmentManager?: AttachmentManager,
     repoRoot?: string
   ) {
+    this.repoRoot = repoRoot || process.cwd();
     this.db = db;
     this.terminal = terminal;
     this.mcp = mcp;
     this.skills = skills;
     this.attachmentManager = attachmentManager;
-    this.permissions = new PermissionEngine(repoRoot || process.cwd());
+    this.permissions = new PermissionEngine(this.repoRoot);
+    this.spillStore = new SpillStore(this.repoRoot);
   }
 
   public getPermissionEngine(): PermissionEngine {
     return this.permissions;
+  }
+
+  public getSpillStore(): SpillStore {
+    return this.spillStore;
   }
 
   public resolveSafePath(workspaceRoot: string, inputPath?: string): string {
@@ -145,72 +155,122 @@ export class BuiltinToolExecutor {
     }
 
     try {
-      const edgeBridge = EdgeBridgeManager.getInstance();
-      if (edgeBridge.isHostTool(toolName)) {
-        const targetClient =
-          ctx.projectHost && edgeBridge.isRemoteHost(ctx.projectHost)
-            ? edgeBridge.getClientByHost(ctx.projectHost)
-            : !ctx.projectHost
-              ? edgeBridge.getRemoteClientForThread(ctx.threadId)
-              : null;
+      const dispatch = async (): Promise<BuiltinToolResult> => {
+        const edgeBridge = EdgeBridgeManager.getInstance();
+        if (edgeBridge.isHostTool(toolName)) {
+          const targetClient =
+            ctx.projectHost && edgeBridge.isRemoteHost(ctx.projectHost)
+              ? edgeBridge.getClientByHost(ctx.projectHost)
+              : !ctx.projectHost
+                ? edgeBridge.getRemoteClientForThread(ctx.threadId)
+                : null;
 
-        if (ctx.projectHost && edgeBridge.isRemoteHost(ctx.projectHost) && !targetClient) {
+          if (ctx.projectHost && edgeBridge.isRemoteHost(ctx.projectHost) && !targetClient) {
+            return {
+              stdout: '',
+              stderr: `Host "${ctx.projectHost}" is currently offline. Open LocalGravity on "${ctx.projectHost}" to run tools on this project.`,
+              exitCode: 1,
+              durationMs: 0,
+            };
+          }
+
+          if (targetClient) {
+            const isRemoteNonWin = !targetClient.platform.toLowerCase().includes('win');
+            const rawPath = String(args?.path || args?.file_path || args?.directory || args?.cwd || '');
+            const rawCmd = String(args?.command || '');
+            const targetsWinBrain =
+              isRemoteNonWin &&
+              (/^[A-Za-z]:[\\/]/.test(rawPath) || /^\s*powershell(\.exe)?\b/i.test(rawCmd));
+
+            if (!targetsWinBrain) {
+              return await edgeBridge.executeRemoteTool(
+                targetClient,
+                toolName,
+                args,
+                ctx.workspaceRoot,
+                ctx.abortSignal
+              );
+            }
+          }
+        }
+
+        const handler = HANDLER_REGISTRY[toolName];
+        if (handler) {
+          return await handler(args, ctx, this.asExec());
+        }
+
+        if (toolName.startsWith('mcp_') && this.mcp) {
+          const activeTools = this.mcp.listActiveTools();
+          const matchingTool = activeTools.find(
+            (t) => t.name === toolName || `mcp_${t.serverName}_${t.name}` === toolName
+          );
+          const targetServer = matchingTool ? matchingTool.serverName : toolName.split('_')[1];
+          const targetTool = matchingTool ? matchingTool.name : toolName.replace(new RegExp(`^mcp_${targetServer}_`), '');
+
+          const res = await this.mcp.callMcpTool(targetServer, targetTool, args, 30000, ctx.abortSignal);
           return {
-            stdout: '',
-            stderr: `Host "${ctx.projectHost}" is currently offline. Open LocalGravity on "${ctx.projectHost}" to run tools on this project.`,
-            exitCode: 1,
-            durationMs: 0,
+            stdout: res.outputText,
+            stderr: res.isError ? res.outputText : '',
+            exitCode: res.isError ? 1 : 0,
+            durationMs: Math.round(performance.now() - startMs),
           };
         }
 
-        if (targetClient) {
-          const isRemoteNonWin = !targetClient.platform.toLowerCase().includes('win');
-          const rawPath = String(args?.path || args?.file_path || args?.directory || args?.cwd || '');
-          const rawCmd = String(args?.command || '');
-          const targetsWinBrain =
-            isRemoteNonWin &&
-            (/^[A-Za-z]:[\\/]/.test(rawPath) || /^\s*powershell(\.exe)?\b/i.test(rawCmd));
+        return {
+          stdout: '',
+          stderr: `Unknown tool "${toolName}". Verify the exact tool name from your active tool list.`,
+          exitCode: 1,
+          durationMs: Math.round(performance.now() - startMs),
+        };
+      };
 
-          if (!targetsWinBrain) {
-            return await edgeBridge.executeRemoteTool(
-              targetClient,
-              toolName,
-              args,
-              ctx.workspaceRoot,
-              ctx.abortSignal
-            );
+      const deadlineMs = resolveToolDeadlineMs(toolName, args);
+      const guarded = await withToolDeadline(dispatch, deadlineMs, toolName, ctx.abortSignal);
+      let finalResult: BuiltinToolResult;
+
+      if (guarded.errorMessage || !guarded.value) {
+        finalResult = {
+          stdout: '',
+          stderr: guarded.errorMessage || `Tool "${toolName}" failed without result.`,
+          exitCode: ctx.abortSignal?.aborted ? 130 : 1,
+          durationMs: Math.round(performance.now() - startMs),
+        };
+      } else {
+        finalResult = guarded.value;
+      }
+
+      const readingSpillFile =
+        toolName === 'read_file' &&
+        String(args?.path || args?.file_path || '')
+          .replace(/\\/g, '/')
+          .includes('.runtime/spills');
+
+      if (!readingSpillFile && ctx.threadId) {
+        if (finalResult.stdout && finalResult.stdout.length > 12000) {
+          const spilledOut = this.spillStore.maybeSpillToolOutput(
+            ctx.threadId,
+            toolName,
+            finalResult.stdout,
+            12000
+          );
+          if (spilledOut.spilled) {
+            finalResult = { ...finalResult, stdout: spilledOut.previewText };
+          }
+        }
+        if (finalResult.stderr && finalResult.stderr.length > 12000) {
+          const spilledErr = this.spillStore.maybeSpillToolOutput(
+            ctx.threadId,
+            `${toolName}_stderr`,
+            finalResult.stderr,
+            12000
+          );
+          if (spilledErr.spilled) {
+            finalResult = { ...finalResult, stderr: spilledErr.previewText };
           }
         }
       }
 
-      const handler = HANDLER_REGISTRY[toolName];
-      if (handler) {
-        return await handler(args, ctx, this.asExec());
-      }
-
-      if (toolName.startsWith('mcp_') && this.mcp) {
-        const activeTools = this.mcp.listActiveTools();
-        const matchingTool = activeTools.find(
-          (t) => t.name === toolName || `mcp_${t.serverName}_${t.name}` === toolName
-        );
-        const targetServer = matchingTool ? matchingTool.serverName : toolName.split('_')[1];
-        const targetTool = matchingTool ? matchingTool.name : toolName.replace(new RegExp(`^mcp_${targetServer}_`), '');
-
-        const res = await this.mcp.callMcpTool(targetServer, targetTool, args);
-        return {
-          stdout: res.outputText,
-          stderr: res.isError ? res.outputText : '',
-          exitCode: res.isError ? 1 : 0,
-          durationMs: Math.round(performance.now() - startMs),
-        };
-      }
-
-      return {
-        stdout: '',
-        stderr: `Unknown tool "${toolName}". Verify the exact tool name from your active tool list.`,
-        exitCode: 1,
-        durationMs: Math.round(performance.now() - startMs),
-      };
+      return finalResult;
     } catch (err: any) {
       return {
         stdout: '',

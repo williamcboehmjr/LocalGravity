@@ -123,6 +123,7 @@ export class LocalGravityDB {
   public db: Database.Database;
   public readonly dbPath: string;
   private streamManager: StreamBufferManager;
+  private hasFts5 = false;
 
   constructor(dbPath?: string) {
     const resolvedPath =
@@ -274,6 +275,104 @@ export class LocalGravityDB {
     try {
       this.db.exec(`ALTER TABLE threads ADD COLUMN branched_from_message_id TEXT NOT NULL DEFAULT ''`);
     } catch {}
+
+    try {
+      this.db.exec(
+        `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(message_id UNINDEXED, thread_id UNINDEXED, role UNINDEXED, content)`
+      );
+      this.hasFts5 = true;
+      this.backfillFtsIndex();
+    } catch {
+      this.hasFts5 = false;
+    }
+  }
+
+  private backfillFtsIndex(): void {
+    if (!this.hasFts5) return;
+    try {
+      const ftsCount = (this.db.prepare('SELECT COUNT(*) AS c FROM messages_fts').get() as { c: number })?.c ?? 0;
+      const msgCount = (this.db.prepare("SELECT COUNT(*) AS c FROM messages WHERE content <> ''").get() as { c: number })?.c ?? 0;
+      if (ftsCount === 0 && msgCount > 0) {
+        this.db.exec(
+          `INSERT INTO messages_fts (message_id, thread_id, role, content)
+           SELECT id, thread_id, role, content FROM messages WHERE length(trim(content)) > 0`
+        );
+      }
+    } catch {}
+  }
+
+  private syncMessageFts(messageId: string): void {
+    if (!this.hasFts5 || !messageId) return;
+    try {
+      const row = this.db
+        .prepare('SELECT id, thread_id, role, content FROM messages WHERE id = ?')
+        .get(messageId) as { id: string; thread_id: string; role: string; content: string } | undefined;
+      this.db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
+      if (row && row.content && row.content.trim().length > 0) {
+        this.db
+          .prepare('INSERT INTO messages_fts (message_id, thread_id, role, content) VALUES (?, ?, ?, ?)')
+          .run(row.id, row.thread_id, row.role, row.content);
+      }
+    } catch {}
+  }
+
+  public searchSessionHistory(
+    query: string,
+    limit = 10,
+    excludeThreadId?: string
+  ): Array<{
+    message_id: string;
+    thread_id: string;
+    thread_title: string;
+    role: string;
+    snippet: string;
+    created_at: string;
+  }> {
+    const clean = String(query || '').trim();
+    if (!clean) return [];
+    const safeLimit = Math.max(1, Math.min(30, limit));
+    const excludeClause = excludeThreadId ? ' AND m.thread_id <> ?' : '';
+    const excludeArgs = excludeThreadId ? [excludeThreadId] : [];
+
+    if (this.hasFts5) {
+      try {
+        const terms = clean
+          .split(/\s+/)
+          .map((t) => t.replace(/["'()*]/g, '').trim())
+          .filter(Boolean)
+          .slice(0, 6);
+        if (terms.length > 0) {
+          const ftsQuery = terms.map((t) => `"${t}"`).join(' AND ');
+          const rows = this.db
+            .prepare(
+              `SELECT f.message_id, f.thread_id, COALESCE(t.title, 'Thread') AS thread_title,
+                      f.role, snippet(messages_fts, 3, '[', ']', '...', 18) AS snippet, m.created_at
+               FROM messages_fts f
+               JOIN messages m ON m.id = f.message_id
+               LEFT JOIN threads t ON t.id = f.thread_id
+               WHERE messages_fts MATCH ?${excludeClause}
+               ORDER BY m.created_at DESC
+               LIMIT ?`
+            )
+            .all(ftsQuery, ...excludeArgs, safeLimit) as any[];
+          return rows;
+        }
+      } catch {}
+    }
+
+    const likePattern = `%${clean}%`;
+    const fallbackRows = this.db
+      .prepare(
+        `SELECT m.id AS message_id, m.thread_id, COALESCE(t.title, 'Thread') AS thread_title,
+                m.role, substr(m.content, 1, 220) AS snippet, m.created_at
+         FROM messages m
+         LEFT JOIN threads t ON t.id = m.thread_id
+         WHERE m.content LIKE ?${excludeClause}
+         ORDER BY m.created_at DESC
+         LIMIT ?`
+      )
+      .all(likePattern, ...excludeArgs, safeLimit) as any[];
+    return fallbackRows;
   }
 
   public getPragmas(): { journal_mode: string; synchronous: number; foreign_keys: number } {
@@ -544,11 +643,21 @@ export class LocalGravityDB {
 
   public deleteThread(id: string): void {
     this.streamManager.discardForThread(id);
+    if (this.hasFts5) {
+      try {
+        this.db.prepare('DELETE FROM messages_fts WHERE thread_id = ?').run(id);
+      } catch {}
+    }
     this.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
   }
 
   public clearThreadMessages(threadId: string): void {
     this.streamManager.discardForThread(threadId);
+    if (this.hasFts5) {
+      try {
+        this.db.prepare('DELETE FROM messages_fts WHERE thread_id = ?').run(threadId);
+      } catch {}
+    }
     this.db.prepare('DELETE FROM messages WHERE thread_id = ?').run(threadId);
     this.updateThread(threadId, { status: 'idle' });
   }
@@ -847,6 +956,7 @@ export class LocalGravityDB {
       )
       .run(record);
 
+    this.syncMessageFts(id);
     this.updateThread(input.thread_id, {});
     return record;
   }
@@ -883,10 +993,12 @@ export class LocalGravityDB {
 
   public resetStreamingMessageContent(messageId: string, newContent = ''): void {
     this.streamManager.resetContent(messageId, newContent);
+    this.syncMessageFts(messageId);
   }
 
   public finalizeStreamingMessage(messageId: string): void {
     this.streamManager.finalize(messageId);
+    this.syncMessageFts(messageId);
   }
 
   public discardStreamsForThread(threadId: string): void {

@@ -15,11 +15,27 @@ export const execute: BuiltinToolHandler = async (args, ctx, exec) => {
     };
   }
 
-  const serverName = String(args.ServerName || '');
-  const tName = String(args.ToolName || '');
-  const tArgs = (args.Arguments || {}) as Record<string, any>;
+  const serverName = String(
+    args.ServerName ?? args.server_name ?? args.serverName ?? args.server ?? ''
+  ).trim();
+  const tName = String(
+    args.ToolName ?? args.tool_name ?? args.toolName ?? args.tool ?? args.action ?? ''
+  ).trim();
+  const rawArgs = args.Arguments ?? args.arguments ?? args.args ?? args.payload ?? {};
+  const tArgs = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, any>;
 
-  const res = await exec.mcp.callMcpTool(serverName, tName, tArgs, 30000, ctx.abortSignal);
+  if (!serverName) {
+    const avail = exec.mcp.listServers?.().map((s) => s.name).join(', ') || '';
+    return {
+      stdout: '',
+      stderr: `Missing ServerName for call_mcp_tool. Available MCP servers: ${avail}`,
+      exitCode: 1,
+      durationMs: Math.round(performance.now() - startMs),
+    };
+  }
+
+  const effectiveTool = tName || 'list_tools';
+  const res = await exec.mcp.callMcpTool(serverName, effectiveTool, tArgs, 30000, ctx.abortSignal);
 
   return {
     stdout: res.outputText,

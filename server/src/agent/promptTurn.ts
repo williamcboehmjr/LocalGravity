@@ -9,11 +9,13 @@ import type { SharedTerminalManager } from '../terminal/terminalManager.js';
 import type { BuiltinToolExecutor } from '../tools/builtinTools.js';
 import type { Harness2Manager } from '../harness/harnessManager.js';
 import type { AttachmentManager, SavedAttachment } from '../files/attachmentManager.js';
-import { autoCompactMessages } from '../utils/autoCompactor.js';
+import { autoCompactMessages, offloadStaleImages } from '../utils/autoCompactor.js';
 import { computeAdaptiveThinkingConfig, computeOrchestratorStepConfig } from './adaptiveCot.js';
 import { detectPrematureStop } from './prematureStop.js';
 import { parseAntigravitySlashCommand } from './slashCommands.js';
-import { buildTurnSystemDirective } from './systemPrompt.js';
+import { buildTurnSystemDirective, buildVolatileTurnContext } from './systemPrompt.js';
+import { RepeatCallTracker } from '../tools/toolGuards.js';
+import { captureWorkspaceSnapshot, computeWorkspaceTurnDiff } from '../tools/workspaceChanges.js';
 import { buildChatHistoryMessages } from './messageBuilder.js';
 import { TurnPhaseEmitter } from './turnStateMachine.js';
 import { BUILTIN_TOOLS_SCHEMA } from '../tools/builtinTools.js';
@@ -341,6 +343,13 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           ? `\n[REMOTE HOST OFFLINE]: This project belongs to "${project.host_name}", which is currently offline.\n`
           : '';
 
+      const activePreset = harness.getActivePreset?.() || 'standard';
+      const presetDirective = harness.getPresetDirective?.(activePreset) || '';
+      const pluginDirectives = harness.compileActivePluginDirectives?.(project.root_path) || '';
+      const combinedModeDirective = [slashInfo.modeDirective, presetDirective, pluginDirectives]
+        .filter(Boolean)
+        .join('\n\n');
+
       const expandedSystemDirective = buildTurnSystemDirective({
         projectName: project.name,
         projectRoot: project.root_path,
@@ -348,7 +357,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         customInstructions: project.custom_instructions,
         remoteHostNote,
         slashCommand: slashInfo.command,
-        modeDirective: slashInfo.modeDirective,
+        modeDirective: combinedModeDirective,
         compiledHarness,
         skillsSection: skills.buildSkillsPromptSection?.() || '',
         mcpInstructions: mcp.getServerInstructionsBlock?.() || '',
@@ -369,6 +378,24 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         slashCleanPrompt: slashInfo.cleanPrompt,
         limit: isComfyStudioTurn ? 6 : 14,
       });
+
+      const volatileContext = buildVolatileTurnContext({
+        promptStr,
+        projectRoot: project.root_path,
+        searchSessions: (q) => db.searchSessionHistory(q, 5, thread!.id),
+      });
+      const beforeWsSnapshot = captureWorkspaceSnapshot(project.root_path);
+      if (volatileContext && historyMessages.length > 0) {
+        const lastIdx = historyMessages.length - 1;
+        const lastMsg = historyMessages[lastIdx];
+        if (lastMsg.role === 'user') {
+          if (typeof lastMsg.content === 'string') {
+            lastMsg.content = `${lastMsg.content}\n\n${volatileContext}`;
+          } else if (Array.isArray(lastMsg.content)) {
+            lastMsg.content = [...lastMsg.content, { type: 'text', text: `\n\n${volatileContext}` }];
+          }
+        }
+      }
 
       const chatMessages: Array<{ role: string; content: any; tool_calls?: any[]; tool_call_id?: string; name?: string }> = [
         { role: 'system', content: expandedSystemDirective },
@@ -396,6 +423,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       let repeatedSignatureCount = 0;
       let hitStuckLoop = false;
       const usedToolsInTurn = new Set<string>();
+      const repeatTracker = new RepeatCallTracker();
       emitSubagentEvents = ['/goal', '/teamwork', '/swarm'].includes(slashInfo.command || '');
 
       if (emitSubagentEvents) {
@@ -534,7 +562,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           : selectScopedTools({
               prompt: slashInfo.cleanPrompt || promptStr,
               slashCommand: slashInfo.command,
-              forceLean: slashInfo.command === '/lean',
+              forceLean: slashInfo.command === '/lean' || activePreset === 'minimal',
               forceComfyStudio: isComfyStudioTurn,
               includeSwarmBoardTools,
               builtinTools: BUILTIN_TOOLS_SCHEMA,
@@ -594,6 +622,10 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           },
         });
 
+        const imgOffload = offloadStaleImages(chatMessages, 2);
+        if (imgOffload.offloadedCount > 0) {
+          chatMessages.splice(0, chatMessages.length, ...imgOffload.messages);
+        }
         const compactRes = autoCompactMessages(chatMessages, compactThreshold, 6);
         if (compactRes.didCompact) {
           chatMessages.splice(0, chatMessages.length, ...compactRes.messages);
@@ -804,11 +836,15 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
                   });
 
                   if (abortController.signal.aborted) return;
+                  const repeatCheck = repeatTracker.recordAndCheck(toolName, toolArgs);
+                  const modelFacingOutput = repeatCheck.advisory
+                    ? `${formattedOutput}\n\n${repeatCheck.advisory}`
+                    : formattedOutput;
                   executedToolsThisStep.push({
                     id: toolExec.id,
                     toolName,
                     arguments: toolArgs,
-                    output: formattedOutput,
+                    output: modelFacingOutput,
                     screenshotBase64: execResult.screenshotBase64,
                     hadError: finalStatus === 'error',
                   });
@@ -1249,6 +1285,20 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         },
       });
 
+      const afterWsSnapshot = captureWorkspaceSnapshot(project.root_path);
+      const workspaceChanges = computeWorkspaceTurnDiff(beforeWsSnapshot, afterWsSnapshot);
+      if (workspaceChanges.files.length > 0) {
+        send({
+          type: 'TURN_WORKSPACE_CHANGES',
+          payload: {
+            thread_id: thread.id,
+            message_id: assistantMsg.id,
+            ...workspaceChanges,
+          },
+        });
+      }
+
+      const endTelemetry = tabby.getTelemetry();
       emitPhase('completed', 'Completed');
       send({
         type: 'TURN_COMPLETED',
@@ -1261,6 +1311,8 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           active_model: resolvedModelDisplayName,
           brain_provider: brainProviderCfg.provider,
           thread: updatedThread,
+          workspace_changes: workspaceChanges.files.length > 0 ? workspaceChanges : undefined,
+          telemetry: endTelemetry,
         },
       });
     } catch (err: any) {

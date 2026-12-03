@@ -393,7 +393,14 @@ export function useBrainSocket({
                   cpuUtilization: payload.telemetry?.cpuUtilization ?? 8,
                   activeTier: payload.tabby?.activeTier || 'high',
                   activeModel: payload.tabby?.activeModel || 'qwen3.8-flash-next-iq3_s',
+                  activeProfile: payload.tabby?.activeProfile,
                   tokensPerSec: payload.tabby?.tokensPerSec ?? 74.2,
+                  lastGenTokPerSec: payload.tabby?.lastGenTokPerSec,
+                  lastPromptEvalTokPerSec: payload.tabby?.lastPromptEvalTokPerSec,
+                  lastPromptTokens: payload.tabby?.lastPromptTokens,
+                  lastCompletionTokens: payload.tabby?.lastCompletionTokens,
+                  lastLatencyMs: payload.tabby?.lastLatencyMs,
+                  kvBudgetTokens: payload.tabby?.kvBudgetTokens,
                   lastSwapDurationMs: payload.tabby?.lastSwapDurationMs ?? 840,
                   sysramCache: payload.tabby?.sysramCache,
                   daemonPort: payload.ports?.daemonPort ?? 3390,
@@ -491,6 +498,18 @@ export function useBrainSocket({
                 }
               } else {
                 store.applyLegacyTurnEnd(payload, phase);
+                if (payload?.telemetry) {
+                  telemetryStore.setTelemetry({
+                    tokensPerSec: payload.telemetry.tokensPerSec ?? telemetryStore.tokensPerSec,
+                    lastGenTokPerSec: payload.telemetry.lastGenTokPerSec,
+                    lastPromptEvalTokPerSec: payload.telemetry.lastPromptEvalTokPerSec,
+                    lastPromptTokens: payload.telemetry.lastPromptTokens,
+                    lastCompletionTokens: payload.telemetry.lastCompletionTokens,
+                    lastLatencyMs: payload.telemetry.lastLatencyMs,
+                    kvBudgetTokens: payload.telemetry.kvBudgetTokens,
+                    activeProfile: payload.telemetry.activeProfile,
+                  });
+                }
               }
               if (!isStaleTurnEvent) setAdaptiveCotLabel('');
             } else if (type === 'STEP_NOTE_COMMITTED') {

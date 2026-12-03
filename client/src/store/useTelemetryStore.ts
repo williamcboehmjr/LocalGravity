@@ -34,7 +34,14 @@ interface TelemetryState {
   rttLatencyMs: number;
   activeTier: ModelTier;
   activeModel: string;
+  activeProfile?: string;
   tokensPerSec: number;
+  lastGenTokPerSec?: number;
+  lastPromptEvalTokPerSec?: number;
+  lastPromptTokens?: number;
+  lastCompletionTokens?: number;
+  lastLatencyMs?: number;
+  kvBudgetTokens?: number;
   lastSwapDurationMs: number;
   tabbyConnected: boolean;
   tabbyUrl: string;

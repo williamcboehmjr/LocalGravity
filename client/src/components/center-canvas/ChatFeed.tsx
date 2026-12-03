@@ -38,7 +38,7 @@ import {
 import { useTelemetryStore } from '../../store/useTelemetryStore';
 import { useArtifactStore, WorkbenchTab, ArtifactRecord } from '../../store/useArtifactStore';
 import { ThoughtAccordion } from './ThoughtAccordion';
-import { AgentEmbedWidget } from './AgentEmbedWidget';
+import { SafeAgentEmbedWidget as AgentEmbedWidget } from './AgentEmbedWidget';
 
 const OUTER_PIN_THRESHOLD_PX = 40;
 const NESTED_PIN_THRESHOLD_PX = 28;
@@ -548,6 +548,46 @@ function formatCompactToolLabel(item: ToolCallItemData): {
     };
   }
 
+  if (toolName === 'list_skills' || toolName === 'read_skill') {
+    return {
+      prefix: toolName === 'list_skills' ? 'Listed skills' : 'Read skill',
+      target: args?.name ? String(args.name) : 'workspace skills',
+      isFileRow: false,
+      isRead: true,
+      isEdit: false,
+      isDir: false,
+      isSearch: false,
+    };
+  }
+
+  if (toolName === 'write_artifact') {
+    const title = args?.title || args?.path || 'artifact';
+    return {
+      prefix: 'Created artifact',
+      target: baseFilename(String(title)),
+      filePath: args?.path ? String(args.path) : undefined,
+      isFileRow: Boolean(args?.path),
+      isRead: false,
+      isEdit: true,
+      isDir: false,
+      isSearch: false,
+    };
+  }
+
+  if (toolName === 'comfyui') {
+    const act = args?.action ? String(args.action).replace(/_/g, ' ') : 'render';
+    const p = args?.prompt ? String(args.prompt).slice(0, 42) : '';
+    return {
+      prefix: `ComfyUI · ${act}`,
+      target: p || (args?.workflow_path ? baseFilename(String(args.workflow_path)) : 'workflow'),
+      isFileRow: false,
+      isRead: false,
+      isEdit: false,
+      isDir: false,
+      isSearch: true,
+    };
+  }
+
   if (toolName.startsWith('mcp_') || toolName === 'call_mcp_tool') {
     let serverLabel = 'MCP';
     let cleanTool = toolName;
@@ -563,24 +603,48 @@ function formatCompactToolLabel(item: ToolCallItemData): {
         cleanTool = mcpMatch[2];
       }
     }
+    const readableTool = cleanTool.replace(/[_-]+/g, ' ');
+    const pathArg =
+      innerArgs?.script_path ||
+      innerArgs?.file_path ||
+      innerArgs?.asset_path ||
+      innerArgs?.scene_path ||
+      innerArgs?.project_path ||
+      innerArgs?.path ||
+      innerArgs?.workflow_path;
+    const isScriptEdit =
+      /script|edit|create|write|update|patch/i.test(cleanTool) && Boolean(pathArg);
+    let diffStats: { added: number; removed: number } | undefined;
+    if (isScriptEdit) {
+      const contentStr = String(innerArgs?.contents || innerArgs?.content || innerArgs?.replacement || '');
+      const targetStr = String(innerArgs?.target || '');
+      if (contentStr || targetStr) {
+        diffStats = {
+          added: contentStr ? contentStr.split(/\r?\n/).length : 0,
+          removed: targetStr ? targetStr.split(/\r?\n/).length : 0,
+        };
+      }
+    }
     const argPreviewRaw =
+      (pathArg ? baseFilename(String(pathArg)) : '') ||
+      innerArgs?.action ||
       innerArgs?.query ||
       innerArgs?.name ||
       innerArgs?.prompt ||
-      innerArgs?.action ||
-      innerArgs?.workflow_path ||
       innerArgs?.url ||
       '';
     const argPreview = argPreviewRaw ? String(argPreviewRaw).replace(/\s+/g, ' ').trim() : '';
-    const trimmedPreview = argPreview.length > 38 ? `${argPreview.slice(0, 38)}…` : argPreview;
+    const trimmedPreview = argPreview.length > 42 ? `${argPreview.slice(0, 42)}…` : argPreview;
     return {
-      prefix: `MCP • ${serverLabel}`,
-      target: trimmedPreview ? `${cleanTool} (${trimmedPreview})` : cleanTool,
-      isFileRow: false,
-      isRead: false,
-      isEdit: false,
+      prefix: `${serverLabel} · ${readableTool}`,
+      target: trimmedPreview || 'inspect',
+      filePath: pathArg ? String(pathArg) : undefined,
+      isFileRow: Boolean(isScriptEdit),
+      isRead: /get|list|read|info|inspect|search|find|stats/i.test(cleanTool),
+      isEdit: Boolean(isScriptEdit),
       isDir: false,
       isSearch: true,
+      ...(diffStats ? { diffStats } : {}),
     };
   }
 
@@ -648,12 +712,118 @@ function parseMessageContent(rawContent: string, existingThought?: string, isStr
   return { thought, content };
 }
 
+const FormattedToolOutput: React.FC<{
+  output: string;
+  isError: boolean;
+  isEdit: boolean;
+}> = ({ output, isError, isEdit }) => {
+  const [showRaw, setShowRaw] = useState(false);
+  const trimmed = output.trim();
+
+  const looksLikeDiff =
+    isEdit ||
+    /^@@\s+-\d+/m.test(trimmed) ||
+    (/^---\s+/m.test(trimmed) && /^\+\+\+\s+/m.test(trimmed));
+
+  if (looksLikeDiff && !showRaw) {
+    const lines = trimmed.split(/\r?\n/);
+    const hasDiffMarkers = lines.some(
+      (l) => (l.startsWith('+') && !l.startsWith('+++')) || (l.startsWith('-') && !l.startsWith('---'))
+    );
+    if (hasDiffMarkers) {
+      return (
+        <div className="font-mono text-[11.5px] leading-relaxed space-y-0.5">
+          {lines.slice(0, 120).map((line, i) => {
+            const cls =
+              line.startsWith('+') && !line.startsWith('+++')
+                ? 'bg-emerald-500/12 text-emerald-300 px-1.5 rounded-xs'
+                : line.startsWith('-') && !line.startsWith('---')
+                ? 'bg-rose-500/12 text-rose-300 px-1.5 rounded-xs'
+                : line.startsWith('@@')
+                ? 'text-[#8AB4F8]/80 px-1.5'
+                : 'text-[#9AA0A6] px-1.5';
+            return (
+              <div key={i} className={`whitespace-pre-wrap break-all ${cls}`}>
+                {line || ' '}
+              </div>
+            );
+          })}
+          {lines.length > 120 && (
+            <div className="text-[11px] text-[#71717A] px-1.5 pt-1">
+              … {lines.length - 120} more lines
+            </div>
+          )}
+        </div>
+      );
+    }
+  }
+
+  if (!showRaw && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        const entries = Array.isArray(parsed)
+          ? parsed.slice(0, 12).map((v, idx) => [`#${idx + 1}`, v] as const)
+          : Object.entries(parsed).slice(0, 14);
+        const formatVal = (val: any): string => {
+          if (val === null || val === undefined) return '—';
+          if (typeof val === 'string') return val.length > 160 ? `${val.slice(0, 157)}…` : val;
+          if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+          if (Array.isArray(val)) return `[${val.length} item${val.length === 1 ? '' : 's'}]`;
+          const keys = Object.keys(val);
+          return `{ ${keys.slice(0, 4).join(', ')}${keys.length > 4 ? ', …' : ''} }`;
+        };
+        return (
+          <div className="space-y-1.5 font-sans text-[12px]">
+            <div className="space-y-1">
+              {entries.map(([k, v]) => (
+                <div key={String(k)} className="flex items-start gap-2">
+                  <span className="text-[#71717A] font-mono text-[11px] shrink-0 min-w-[90px]">
+                    {String(k)}
+                  </span>
+                  <span className={isError ? 'text-rose-200 break-words' : 'text-[#D4D4D8] break-words'}>
+                    {formatVal(v)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRaw(true)}
+              className="text-[11px] text-[#8AB4F8] hover:underline cursor-pointer pt-0.5"
+            >
+              View raw JSON
+            </button>
+          </div>
+        );
+      }
+    } catch {
+      // Not valid JSON; fall through to clean text
+    }
+  }
+
+  return (
+    <div className="space-y-1">
+      {showRaw && (
+        <button
+          type="button"
+          onClick={() => setShowRaw(false)}
+          className="text-[11px] text-[#8AB4F8] hover:underline cursor-pointer font-sans"
+        >
+          Show summary
+        </button>
+      )}
+      <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px]">{trimmed}</pre>
+    </div>
+  );
+};
+
 const ToolExecutionRow: React.FC<{
   item: ToolCallItemData;
   onOpenInWorkbench: (item: ToolCallItemData) => void;
 }> = ({ item, onOpenInWorkbench }) => {
   const [userOpen, setUserOpen] = useState(false);
-  const { prefix, target, detail, isFileRow, diffStats } = formatCompactToolLabel(item);
+  const { prefix, target, detail, isFileRow, isEdit, diffStats } = formatCompactToolLabel(item);
   const hasOutput = Boolean(item.output && item.output.trim().length > 0);
   const isInteractiveExpand = !isFileRow && hasOutput;
   const isError = item.status === 'error';
@@ -738,13 +908,17 @@ const ToolExecutionRow: React.FC<{
 
       {userOpen && hasOutput && (
         <div
-          className={`mt-1 ml-3 pl-3 border-l font-mono text-[12px] overflow-x-auto overflow-y-auto overscroll-contain p-2.5 rounded-lg max-h-56 select-text leading-relaxed ${
+          className={`mt-1 ml-3 pl-3 border-l overflow-x-auto overflow-y-auto overscroll-contain p-2.5 rounded-lg max-h-64 select-text leading-relaxed ${
             isError
               ? 'border-rose-500/40 bg-rose-950/20 text-rose-200'
               : 'border-[#26282C] bg-[#101113] text-[#BDC1C6]'
           }`}
         >
-          <pre className="whitespace-pre-wrap">{item.output}</pre>
+          <FormattedToolOutput
+            output={item.output || ''}
+            isError={isError}
+            isEdit={isEdit}
+          />
         </div>
       )}
     </div>
@@ -927,6 +1101,20 @@ const StepTimeline: React.FC<{
     ? 'Thinking'
     : statusLabel || 'Working';
 
+  const editedFiles = new Set<string>();
+  let totalAdded = 0;
+  let totalRemoved = 0;
+  for (const tc of toolCalls) {
+    const info = formatCompactToolLabel(tc);
+    if (info.isEdit && info.target) {
+      editedFiles.add(info.filePath || info.target);
+      if (info.diffStats) {
+        totalAdded += info.diffStats.added;
+        totalRemoved += info.diffStats.removed;
+      }
+    }
+  }
+
   const headline = isActive
     ? activeHeadline
     : elapsedLabel
@@ -939,11 +1127,27 @@ const StepTimeline: React.FC<{
         type="button"
         onClick={handleToggle}
         disabled={steps.length === 0 && !isActive}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[13.5px] text-[#8E8E93] hover:text-[#E8EAED] transition-colors cursor-pointer select-none disabled:cursor-default"
+        className="inline-flex flex-wrap items-center gap-1.5 py-0.5 text-[13.5px] text-[#8E8E93] hover:text-[#E8EAED] transition-colors cursor-pointer select-none disabled:cursor-default"
       >
         <span className={isActive ? 'text-[#BDC1C6]' : 'text-[#8E8E93]'}>
           {headline}
         </span>
+        {editedFiles.size > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-[12px] text-[#71717A] ml-1">
+            <span>· {editedFiles.size} file{editedFiles.size === 1 ? '' : 's'}</span>
+            {(totalAdded > 0 || totalRemoved > 0) && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11.5px]">
+                <span className="text-[#4ADE80]">+{totalAdded}</span>
+                <span className="text-[#F87171]">-{totalRemoved}</span>
+              </span>
+            )}
+          </span>
+        )}
+        {!isActive && editedFiles.size === 0 && toolCalls.length > 0 && (
+          <span className="text-[12px] text-[#71717A]">
+            · {toolCalls.length} step{toolCalls.length === 1 ? '' : 's'}
+          </span>
+        )}
         {(steps.length > 0 || isActive) &&
           (expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-[#70757A] shrink-0" />
@@ -1206,6 +1410,32 @@ function detectMediaKind(filenameOrUrl: string): 'image' | 'video' | 'audio' {
   if (/\.(mp4|webm|mov)$/.test(clean)) return 'video';
   if (/\.(wav|mp3|ogg|flac)$/.test(clean)) return 'audio';
   return 'image';
+}
+
+function extractRenderUiEmbeds(
+  toolCalls: ToolCallItemData[],
+  content: string
+): Array<{ src: string; title?: string }> {
+  const seen = new Set<string>();
+  const existingMatches = content.matchAll(/<agent-embed\s+[^>]*src=["']([^"']+)["']/gi);
+  for (const m of existingMatches) {
+    if (m[1]) seen.add(m[1].trim());
+  }
+
+  const embeds: Array<{ src: string; title?: string }> = [];
+  for (const tc of toolCalls) {
+    if (tc.toolName !== 'render_ui' || tc.status === 'error') continue;
+    const out = tc.output || '';
+    const matches = out.matchAll(/<agent-embed\s+[^>]*src=["']([^"']+)["'][^>]*>([\s\S]*?)<\/agent-embed>/gi);
+    for (const m of matches) {
+      const src = (m[1] || '').trim();
+      if (!src || seen.has(src)) continue;
+      seen.add(src);
+      const label = (m[2] || '').trim();
+      embeds.push({ src, ...(label ? { title: label } : {}) });
+    }
+  }
+  return embeds;
 }
 
 function extractMcpImages(
@@ -1889,6 +2119,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 
   const orchestratorPlan = extractOrchestratorPlan(activeThought || '');
   const mcpImages = extractMcpImages(allTools, content || '', apiBaseUrl, isCurrentlyGenerating);
+  const renderUiEmbeds = extractRenderUiEmbeds(allTools, content || '');
   const askQuestions = extractAskQuestions(allTools);
 
   return (
@@ -1942,6 +2173,18 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-2">
           {mcpImages.map((img, i) => (
             <McpMediaCard key={`${img.url}-${i}`} item={img} />
+          ))}
+        </div>
+      )}
+
+      {renderUiEmbeds.length > 0 && (
+        <div className="space-y-2.5 my-2">
+          {renderUiEmbeds.map((emb, i) => (
+            <AgentEmbedWidget
+              key={`tool-embed-${emb.src}-${i}`}
+              src={emb.src}
+              fallbackText={emb.title}
+            />
           ))}
         </div>
       )}

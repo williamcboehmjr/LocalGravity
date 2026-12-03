@@ -28,6 +28,10 @@ import {
   ShieldCheck,
   Network,
   Palette,
+  Download,
+  Activity,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import {
   useSessionStore,
@@ -222,6 +226,13 @@ export const ANTIGRAVITY_SLASH_COMMANDS: SlashCommandItem[] = [
     icon: <Palette className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />,
   },
   {
+    command: '/export',
+    title: 'Export Session Bundle',
+    description: 'Download full conversation, tool logs, and artifacts as JSON or Markdown',
+    badge: 'Export',
+    icon: <Download className="w-3.5 h-3.5 text-sky-400 shrink-0" />,
+  },
+  {
     command: '/clear',
     title: 'Clear Conversation Thread',
     description: 'Immediately wipe messages in the current conversation thread',
@@ -250,6 +261,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     brainProvider,
     selectedGoogleModel,
     setBrainProviderState,
+    sessionId,
     apiBaseUrl,
     comfyConfig,
     comfyCapabilities,
@@ -262,7 +274,17 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const isGenerating = activeTurn ? activeTurn.isActive : isGeneratingLegacy;
 
   const { workspaceFiles, setWorkspaceFiles } = useArtifactStore();
-  const { mcpServers } = useTelemetryStore();
+  const {
+    mcpServers,
+    tokensPerSec,
+    lastGenTokPerSec,
+    lastPromptEvalTokPerSec,
+    lastPromptTokens,
+    lastCompletionTokens,
+    lastLatencyMs,
+    kvBudgetTokens,
+    activeProfile,
+  } = useTelemetryStore();
 
   const [input, setInput] = useState('');
   const [images, setImages] = useState<string[]>([]);
@@ -285,16 +307,25 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [showBudgetMenu, setShowBudgetMenu] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showTelemetryPopover, setShowTelemetryPopover] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastCompositionEndAtRef = useRef<number | null>(null);
+  const speechRecRef = useRef<any>(null);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
 
   // Close open popovers on outside click
   useEffect(() => {
     const hasOpenPopover =
-      showMentionPopover || showSlashPopover || showModelMenu || showBudgetMenu || showAttachMenu;
+      showMentionPopover ||
+      showSlashPopover ||
+      showModelMenu ||
+      showBudgetMenu ||
+      showAttachMenu ||
+      showTelemetryPopover;
     if (!hasOpenPopover) return;
     const onMouseDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -303,11 +334,25 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         setShowModelMenu(false);
         setShowBudgetMenu(false);
         setShowAttachMenu(false);
+        setShowTelemetryPopover(false);
       }
     };
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
-  }, [showMentionPopover, showSlashPopover, showModelMenu, showBudgetMenu, showAttachMenu]);
+  }, [showMentionPopover, showSlashPopover, showModelMenu, showBudgetMenu, showAttachMenu, showTelemetryPopover]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {}
+      try {
+        if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+          mediaRecRef.current.stop();
+        }
+      } catch {}
+    };
+  }, []);
 
   // Fetch /api/workspace/files for @ mentions when opening @ menu if empty
   useEffect(() => {
@@ -509,6 +554,20 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       return;
     }
 
+    if (trimmed.toLowerCase().startsWith('/export')) {
+      const fmt = trimmed.toLowerCase().includes('md') ? '?format=md' : '';
+      const exportUrl = `${apiBaseUrl}/api/threads/${encodeURIComponent(sessionId)}/export${fmt}`;
+      const a = document.createElement('a');
+      a.href = exportUrl;
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setInput('');
+      setShowSlashPopover(false);
+      return;
+    }
+
     if (isGenerating) {
       if (onQueue) {
         onQueue(
@@ -685,6 +744,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     { type: 'skill' as const, label: 'git-diff' },
     { type: 'skill' as const, label: 'problems' },
     { type: 'skill' as const, label: 'repo-map' },
+    { type: 'skill' as const, label: 'session' },
     { type: 'rule' as const, label: 'rule:RULES.md' },
     { type: 'rule' as const, label: 'rule:ARCHITECTURE.md' },
     { type: 'rule' as const, label: 'rule:EXPERIENCE.md' },
@@ -711,6 +771,86 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   );
 
   const hasContent = Boolean(input.trim() || images.length > 0 || attachments.length > 0);
+
+  const toggleDictation = async () => {
+    if (isDictating) {
+      setIsDictating(false);
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {}
+      try {
+        if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+          mediaRecRef.current.stop();
+        }
+      } catch {}
+      return;
+    }
+
+    const customSttUrl =
+      typeof window !== 'undefined' ? window.localStorage.getItem('localgravity_stt_url') : null;
+    if (customSttUrl && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const rec = new MediaRecorder(stream);
+        const chunks: BlobPart[] = [];
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        rec.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          setIsDictating(false);
+          try {
+            const blob = new Blob(chunks, { type: 'audio/webm' });
+            const fd = new FormData();
+            fd.append('file', blob, 'dictation.webm');
+            fd.append('model', 'parakeet');
+            const res = await fetch(customSttUrl, { method: 'POST', body: fd });
+            if (res.ok) {
+              const data = await res.json();
+              const txt = String(data?.text || '').trim();
+              if (txt) setInput((prev) => (prev ? `${prev} ${txt}` : txt));
+            }
+          } catch {}
+        };
+        mediaRecRef.current = rec;
+        rec.start();
+        setIsDictating(true);
+        return;
+      } catch {}
+    }
+
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRec) return;
+
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = 'en-US';
+      rec.onresult = (event: any) => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            transcript += event.results[i][0]?.transcript || '';
+          }
+        }
+        const clean = transcript.trim();
+        if (clean) {
+          setInput((prev) => (prev ? `${prev.trimEnd()} ${clean}` : clean));
+        }
+      };
+      rec.onerror = () => setIsDictating(false);
+      rec.onend = () => setIsDictating(false);
+      speechRecRef.current = rec;
+      rec.start();
+      setIsDictating(true);
+    } catch {
+      setIsDictating(false);
+    }
+  };
 
   return (
     <div
@@ -1163,8 +1303,78 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           })()}
         </div>
 
-        {/* Right side: Turbo / Policy Toggle, Image Upload, Send / Stop Button */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right side: Telemetry Pill, Turbo / Policy Toggle, Voice Mic, Image Upload, Send / Stop Button */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Live Inference Telemetry Pill */}
+          {(() => {
+            const genRate = lastGenTokPerSec || tokensPerSec || 0;
+            const kvBudget = kvBudgetTokens || 65536;
+            const promptToks = lastPromptTokens || 0;
+            const kvPct = kvBudget > 0 ? Math.round((promptToks / kvBudget) * 100) : 0;
+            const kvWarn = kvPct >= 85;
+            return (
+              <div className="relative hidden md:block shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowTelemetryPopover((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono transition-colors ${
+                    kvWarn
+                      ? 'bg-amber-950/50 text-amber-300 border border-amber-500/30 hover:bg-amber-950/70'
+                      : 'text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#28282C]'
+                  }`}
+                  title="Live Inference & KV Cache Telemetry"
+                >
+                  <Activity className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>{genRate > 0 ? `${genRate.toFixed(0)} t/s` : 'Standby'}</span>
+                  {promptToks > 0 && (
+                    <span className="text-[10px] text-[#6E6E73]">
+                      · KV {kvPct}%
+                    </span>
+                  )}
+                </button>
+
+                {showTelemetryPopover && (
+                  <div className="absolute bottom-full right-0 mb-1.5 w-64 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-3 z-50 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between text-[#E8EAED] font-medium pb-1 border-b border-[#2A2B30]">
+                      <span>Inference Telemetry</span>
+                      <span className="text-[10px] font-mono text-emerald-400">
+                        {activeProfile || 'active'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>Generation Speed</span>
+                      <span className="font-mono text-[#E8EAED]">{genRate.toFixed(1)} tok/s</span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>Prompt Eval Speed</span>
+                      <span className="font-mono text-[#E8EAED]">
+                        {lastPromptEvalTokPerSec ? `${lastPromptEvalTokPerSec.toFixed(1)} tok/s` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>Last Prompt / KV Cap</span>
+                      <span className="font-mono text-[#E8EAED]">
+                        {promptToks.toLocaleString()} / {kvBudget.toLocaleString()} ({kvPct}%)
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>Last Completion</span>
+                      <span className="font-mono text-[#E8EAED]">
+                        {(lastCompletionTokens || 0).toLocaleString()} tok
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>Last Step Latency</span>
+                      <span className="font-mono text-[#E8EAED]">
+                        {lastLatencyMs ? `${(lastLatencyMs / 1000).toFixed(2)}s` : '—'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <button
             type="button"
             onClick={() =>
@@ -1194,6 +1404,19 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 <span>Plan Review</span>
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleDictation()}
+            className={`hidden sm:inline-flex p-1.5 rounded-md transition-colors ${
+              isDictating
+                ? 'bg-rose-500/20 text-rose-400 animate-pulse'
+                : 'text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#28282C]'
+            }`}
+            title={isDictating ? 'Stop Voice Dictation' : 'Voice Dictation (Browser Speech or Local Whisper/Parakeet URL)'}
+          >
+            {isDictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
           </button>
 
           <button

@@ -400,8 +400,8 @@ const handleInspectSystem: BuiltinToolHandler = async (args) => {
 
   if (action === 'find_process') {
     try {
-      const target = filter || 'strata';
-      const psScript = `Get-Process | Where-Object { $_.ProcessName -like "*${target}*" } | Select-Object Id, ProcessName, WorkingSet64 | ConvertTo-Json`;
+      const target = String(filter || 'strata').replace(/'/g, "''");
+      const psScript = `Get-Process | Where-Object { $_.ProcessName -like '*${target}*' } | Select-Object Id, ProcessName, WorkingSet64 | ConvertTo-Json`;
       const out = execSync(
         `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "${psScript}"`,
         { timeout: 5000, windowsHide: true }

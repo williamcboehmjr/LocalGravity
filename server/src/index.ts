@@ -112,7 +112,7 @@ export async function createDaemonServer(options?: {
     throw new Error('CRITICAL: Forbidden port 5000/5001 detected! Aborting startup.');
   }
 
-  const harness = new Harness2Manager();
+  const harness = new Harness2Manager(REPO_ROOT);
   harness.ensureWorkspaceHarness(REPO_ROOT);
 
   const db = new LocalGravityDB(options?.dbPath || path.join(REPO_ROOT, '.runtime', 'localgravity.sqlite'));

@@ -131,12 +131,15 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
       `- When generating images/videos via ComfyUI, ALWAYS call the native \`comfyui\` tool (not raw MCP duplicates). Aliases: "moss" ("Moss Image.json"), "z-image" ("z-image.json"), "krea" ("Famegrid Krea 2 Spice V2 - Simplified.json"), "h3" ("H3 Image Easy Workflow.json"), "qwen" ("Qwen 2.1 Image Edit.json"), and "MiniMax H3.json" for video.\n` +
       `- In Google API mode or ComfyUI Studio mode, prompt enhancers run without waking Strata; you can also call \`comfyui({ action: "gemini_image", prompt: "..." })\` or \`comfyui({ action: "gemini_video", prompt: "..." })\`.\n` +
       `- User workflows directory: "${comfyWfNorm}". Do NOT download duplicate checkpoints.\n` +
-      `=== EXECUTION RULES ===\n` +
+      `=== EXECUTION & DYNAMIC SELF-RECOVERY RULES ===\n` +
       `1. Empirical verification first (inspect_models, find_files, manage_files, read_file) before claiming anything is missing or broken.\n` +
       `2. Execute end-to-end without stopping midway to ask permission when the user already requested implementation, builds, or fixes.\n` +
-      `3. Never call \`manage_strata(action="restart")\` while writing/testing code unless explicitly requested.\n` +
-      `4. Scheduled timers: use \`schedule\`; background tasks: \`manage_task\`; subagents: \`invoke_subagent\`; artifacts: \`write_artifact\`.\n` +
-      `5. Build verification: run \`npm --prefix client run build\` or \`npm --prefix server run build\` after edits; use \`publish_release\` when asked to release.\n\n` +
+      `3. DYNAMIC ERROR RECOVERY & WEB SEARCH: When ANY command, CLI flag, MCP tool, or engine returns an error (or if you need to discover an MCP server's tools), IMMEDIATELY adapt: call \`search_web\` to look up the exact error code/CLI syntax, call \`call_mcp_tool({ ServerName, ToolName: "list_tools", Arguments: {} })\` to inspect available MCP tools, or implement a clean workaround directly (e.g. writing scripts/assets/files on disk). Never repeat the same failing command twice.\n` +
+      `4. WINDOWS SHELL HYGIENE: \`run_terminal\` on Windows runs PowerShell — use \`Select-Object -First 40\` (never Unix \`head\`/\`tail\`) and create missing parent directories before writing.\n` +
+      `5. EXTERNAL LOGIN / LICENSE BLOCKERS: If a tool explicitly requires interactive user sign-in or license activation (e.g., Unity Exit 198 / Epic Launcher), explain the exact 1-step action needed AND still deliver any usable files/scripts/assets you can create immediately.\n` +
+      `6. Never call \`manage_strata(action="restart")\` while writing/testing code unless explicitly requested.\n` +
+      `7. Scheduled timers: use \`schedule\`; background tasks: \`manage_task\`; subagents: \`invoke_subagent\`; artifacts: \`write_artifact\`.\n` +
+      `8. Build verification: run \`npm --prefix client run build\` or \`npm --prefix server run build\` after edits; use \`publish_release\` when asked to release.\n\n` +
       (p.skillsSection ? `${p.skillsSection}\n\n` : '') +
       (p.mcpInstructions ? `${p.mcpInstructions}\n\n` : '') +
       (p.modeDirective ? `${p.modeDirective}\n\n` : '') +
@@ -144,25 +147,52 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
       (p.customInstructions ? `Custom Instructions: ${p.customInstructions}\n` : '');
   }
 
-  let expanded = systemDirective;
-  if (/(?:^|\s)@repo-map(?=\s|$)/i.test(p.promptStr)) {
-    expanded += `\n\n=== COMPACT WORKSPACE REPO MAP (@repo-map) ===\n${buildCompactRepoMap(p.projectRoot)}\n`;
+  return systemDirective;
+}
+
+/**
+ * Extracts volatile per-turn context (@repo-map, @git-diff, @problems, current time)
+ * so it can be appended to the user turn message rather than mutating system message 0,
+ * keeping Strata/vLLM KV prefix cache hot across turns and tool-call steps.
+ */
+export function buildVolatileTurnContext(params: {
+  promptStr: string;
+  projectRoot: string;
+  searchSessions?: (query: string) => Array<{ thread_title: string; thread_id: string; role: string; snippet: string }>;
+}): string {
+  const sections: string[] = [];
+  const p = params.promptStr || '';
+
+  if (/(?:^|\s)@repo-map(?=\s|$)/i.test(p)) {
+    sections.push(`=== COMPACT WORKSPACE REPO MAP (@repo-map) ===\n${buildCompactRepoMap(params.projectRoot)}`);
   }
-  if (/(?:^|\s)@git-diff(?=\s|$)/i.test(p.promptStr)) {
+  if (/(?:^|\s)@git-diff(?=\s|$)/i.test(p)) {
     try {
-      const stat = execSync('git diff --stat', { cwd: p.projectRoot, timeout: 4000, encoding: 'utf-8', windowsHide: true });
-      const patch = execSync('git diff', { cwd: p.projectRoot, timeout: 4000, encoding: 'utf-8', windowsHide: true }).slice(0, 6000);
-      expanded += `\n\n=== LIVE GIT DIFF (@git-diff) ===\n${stat}\n${patch || '(No unstaged changes)'}\n`;
+      const stat = execSync('git diff --stat', { cwd: params.projectRoot, timeout: 4000, encoding: 'utf-8', windowsHide: true });
+      const patch = execSync('git diff', { cwd: params.projectRoot, timeout: 4000, encoding: 'utf-8', windowsHide: true }).slice(0, 6000);
+      sections.push(`=== LIVE GIT DIFF (@git-diff) ===\n${stat}\n${patch || '(No unstaged changes)'}`);
     } catch (diffErr: any) {
-      expanded += `\n\n=== LIVE GIT DIFF (@git-diff) ===\n(git diff unavailable: ${diffErr?.message || diffErr})\n`;
+      sections.push(`=== LIVE GIT DIFF (@git-diff) ===\n(git diff unavailable: ${diffErr?.message || diffErr})`);
     }
   }
-  if (/(?:^|\s)@problems(?=\s|$)/i.test(p.promptStr)) {
-    const wsProblems = new LspDiagnosticsManager().getWorkspaceDiagnostics(p.projectRoot);
+  if (/(?:^|\s)@problems(?=\s|$)/i.test(p)) {
+    const wsProblems = new LspDiagnosticsManager().getWorkspaceDiagnostics(params.projectRoot);
     const probText =
       wsProblems.length === 0 ? 'No syntax/parse problems detected in workspace.' : JSON.stringify(wsProblems, null, 2);
-    expanded += `\n\n=== WORKSPACE DIAGNOSTICS (@problems) ===\n${probText}\n`;
+    sections.push(`=== WORKSPACE DIAGNOSTICS (@problems) ===\n${probText}`);
+  }
+  const sessionMatch = p.match(/(?:^|\s)@session(?::([^\s]+))?(?=\s|$)/i);
+  if (sessionMatch && params.searchSessions) {
+    const q = (sessionMatch[1] || p.replace(/@\S+/g, '').trim().split(/\s+/).slice(0, 4).join(' ')).trim();
+    if (q) {
+      const hits = params.searchSessions(q);
+      const formatted =
+        hits.length > 0
+          ? hits.map((h) => `- [${h.thread_title}] (${h.role}): ${h.snippet}`).join('\n')
+          : `(No matching prior session snippets for "${q}")`;
+      sections.push(`=== REFERENCED PRIOR SESSIONS (@session) ===\n${formatted}`);
+    }
   }
 
-  return expanded;
+  return sections.join('\n\n');
 }

@@ -93,12 +93,206 @@ const DEFAULT_HARNESS_FILES: Record<string, string> = {
 `,
 };
 
+export type HarnessPresetId = 'standard' | 'batch' | 'creator' | 'minimal';
+
+export interface HarnessPluginManifest {
+  id: string;
+  name: string;
+  description: string;
+  slot: 'prompt' | 'ui' | 'tool';
+  directive?: string;
+  enabled: boolean;
+  status: 'active' | 'disabled' | 'quarantined';
+  lastError?: string;
+  filePath: string;
+}
+
 export class Harness2Manager {
   private failureCounts = new Map<string, number>();
   private ppcHistory: ProposeProbeComposeCycle[] = [];
+  private repoRoot: string;
+  private presetPath: string;
+  private quarantinedErrors = new Map<string, string>();
 
-  constructor() {
+  constructor(repoRoot?: string) {
+    this.repoRoot = repoRoot || process.cwd();
+    this.presetPath = path.join(this.repoRoot, '.runtime', 'harness-preset.json');
     this.ensureClientAppDataInitialized();
+  }
+
+  public getActivePreset(): HarnessPresetId {
+    try {
+      if (fs.existsSync(this.presetPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.presetPath, 'utf-8'));
+        const candidate = String(parsed?.preset || '').toLowerCase();
+        if (
+          candidate === 'standard' ||
+          candidate === 'batch' ||
+          candidate === 'creator' ||
+          candidate === 'minimal'
+        ) {
+          return candidate;
+        }
+      }
+    } catch {}
+    return 'standard';
+  }
+
+  public setActivePreset(preset: HarnessPresetId): HarnessPresetId {
+    const valid: HarnessPresetId =
+      preset === 'batch' || preset === 'creator' || preset === 'minimal' ? preset : 'standard';
+    try {
+      fs.mkdirSync(path.dirname(this.presetPath), { recursive: true });
+      fs.writeFileSync(
+        this.presetPath,
+        JSON.stringify({ preset: valid, updatedAt: new Date().toISOString() }, null, 2),
+        'utf-8'
+      );
+    } catch {}
+    return valid;
+  }
+
+  public getPresetDirective(preset = this.getActivePreset()): string {
+    if (preset === 'batch') {
+      return 'ACTIVE HARNESS PRESET: BATCH (PTC-FIRST). Combine multi-file inspection and edits into single `run_code_batch` passes wherever possible to minimize round-trips.';
+    }
+    if (preset === 'creator') {
+      return 'ACTIVE HARNESS PRESET: CREATOR MODE. You are operating in self-customization mode: inspect `.localgravity/harness/`, `skills/`, or UI artifacts and build/update interactive `render_ui` views or declarative `.localgravity/harness/plugins/*.json` extensions safely.';
+    }
+    if (preset === 'minimal') {
+      return 'ACTIVE HARNESS PRESET: MINIMAL (FAST LEAN). Keep reasoning and prose concise, restrict to minimal core tools, and finish directly.';
+    }
+    return '';
+  }
+
+  private getPluginsDir(workspaceRoot: string): string {
+    return path.join(workspaceRoot, '.localgravity', 'harness', 'plugins');
+  }
+
+  private getPluginsPatchPath(workspaceRoot: string): string {
+    return path.join(workspaceRoot, '.localgravity', 'harness', 'plugins.patch.json');
+  }
+
+  private readPluginPatch(workspaceRoot: string): { disabled: string[] } {
+    try {
+      const p = this.getPluginsPatchPath(workspaceRoot);
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+        if (Array.isArray(parsed?.disabled)) {
+          return { disabled: parsed.disabled.map((x: any) => String(x)) };
+        }
+      }
+    } catch {}
+    return { disabled: [] };
+  }
+
+  private writePluginPatch(workspaceRoot: string, patch: { disabled: string[] }): void {
+    const p = this.getPluginsPatchPath(workspaceRoot);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify({ disabled: Array.from(new Set(patch.disabled)) }, null, 2), 'utf-8');
+  }
+
+  /**
+   * Loads declarative plugins from `.localgravity/harness/plugins/*.json` inside an isolated
+   * crash boundary so malformed or failing plugins are quarantined instead of crashing LocalGravity.
+   */
+  public listPlugins(workspaceRoot: string): HarnessPluginManifest[] {
+    const dir = this.getPluginsDir(workspaceRoot);
+    if (!fs.existsSync(dir)) return [];
+
+    const patch = this.readPluginPatch(workspaceRoot);
+    const disabledSet = new Set(patch.disabled);
+    const out: HarnessPluginManifest[] = [];
+
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+      const fullPath = path.join(dir, ent.name);
+      const fallbackId = ent.name.replace(/\.json$/i, '');
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Plugin manifest must be a JSON object.');
+        }
+        const id = String(parsed.id || fallbackId).trim();
+        const name = String(parsed.name || '').trim();
+        if (!id || !name) {
+          throw new Error('Plugin manifest requires non-empty "id" and "name".');
+        }
+        if (parsed.simulateCrash === true) {
+          throw new Error('Simulated plugin initialization crash');
+        }
+        const slot: HarnessPluginManifest['slot'] =
+          parsed.slot === 'ui' || parsed.slot === 'tool' ? parsed.slot : 'prompt';
+        const isDisabled = disabledSet.has(id) || parsed.enabled === false;
+        const recordedErr = this.quarantinedErrors.get(id);
+
+        out.push({
+          id,
+          name,
+          description: String(parsed.description || ''),
+          slot,
+          ...(typeof parsed.directive === 'string' && parsed.directive.trim()
+            ? { directive: parsed.directive.trim() }
+            : {}),
+          enabled: !isDisabled && !recordedErr,
+          status: recordedErr ? 'quarantined' : isDisabled ? 'disabled' : 'active',
+          ...(recordedErr ? { lastError: recordedErr } : {}),
+          filePath: fullPath.replace(/\\/g, '/'),
+        });
+      } catch (err: any) {
+        const errMsg = err?.message || String(err);
+        this.quarantinedErrors.set(fallbackId, errMsg);
+        out.push({
+          id: fallbackId,
+          name: fallbackId,
+          description: 'Quarantined due to load/validation error',
+          slot: 'prompt',
+          enabled: false,
+          status: 'quarantined',
+          lastError: errMsg,
+          filePath: fullPath.replace(/\\/g, '/'),
+        });
+      }
+    }
+
+    return out;
+  }
+
+  public togglePlugin(workspaceRoot: string, id: string, enabled?: boolean): HarnessPluginManifest | null {
+    const plugins = this.listPlugins(workspaceRoot);
+    const target = plugins.find((p) => p.id === id);
+    if (!target) return null;
+
+    const patch = this.readPluginPatch(workspaceRoot);
+    const nextDisabled = new Set(patch.disabled);
+    const shouldEnable = enabled !== undefined ? enabled : !target.enabled;
+    if (shouldEnable) {
+      nextDisabled.delete(id);
+      this.quarantinedErrors.delete(id);
+    } else {
+      nextDisabled.add(id);
+    }
+    this.writePluginPatch(workspaceRoot, { disabled: Array.from(nextDisabled) });
+    return this.listPlugins(workspaceRoot).find((p) => p.id === id) || null;
+  }
+
+  public resetQuarantinedPlugin(workspaceRoot: string, id: string): HarnessPluginManifest | null {
+    this.quarantinedErrors.delete(id);
+    return this.togglePlugin(workspaceRoot, id, true);
+  }
+
+  public compileActivePluginDirectives(workspaceRoot: string): string {
+    const active = this.listPlugins(workspaceRoot).filter((p) => p.status === 'active' && p.directive);
+    if (active.length === 0) return '';
+    return active.map((p) => `[Plugin: ${p.name}] ${p.directive}`).join('\n');
   }
 
   /**

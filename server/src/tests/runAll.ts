@@ -24,6 +24,7 @@ const tests = [
   'strataSidecarRegistry.test.js',
   'agentTurnReliability.test.js',
   'wave3And4Backend.test.js',
+  'deepseekHarnessUpgrades.test.js',
 ];
 
 console.log('==============================================================');

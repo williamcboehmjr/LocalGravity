@@ -245,6 +245,49 @@ export function registerHarnessRoutes(ctx: RouteContext, pkgVersion: string): vo
 
   app.get('/api/skills', async () => ({ skills: skills.listSkills() }));
 
+  app.get('/api/harness/preset', async () => {
+    const preset = harness.getActivePreset();
+    return {
+      preset,
+      directive: harness.getPresetDirective(preset),
+      availablePresets: ['standard', 'batch', 'creator', 'minimal'],
+    };
+  });
+
+  app.post('/api/harness/preset', async (req) => {
+    const body = (req.body || {}) as { preset?: string };
+    const next = harness.setActivePreset((body.preset || 'standard') as any);
+    const payload = {
+      preset: next,
+      directive: harness.getPresetDirective(next),
+    };
+    broadcastSync({ type: 'HARNESS_PRESET_UPDATED', payload });
+    return payload;
+  });
+
+  app.get('/api/harness/plugins', async () => ({
+    plugins: harness.listPlugins(repoRoot),
+  }));
+
+  app.post('/api/harness/plugins/:id/toggle', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { enabled?: boolean };
+    const updated = harness.togglePlugin(repoRoot, id, body.enabled);
+    if (!updated) return reply.status(404).send({ error: `Plugin "${id}" not found` });
+    const plugins = harness.listPlugins(repoRoot);
+    broadcastSync({ type: 'HARNESS_PLUGINS_UPDATED', payload: { plugins } });
+    return { plugin: updated, plugins };
+  });
+
+  app.post('/api/harness/plugins/:id/reset', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = harness.resetQuarantinedPlugin(repoRoot, id);
+    if (!updated) return reply.status(404).send({ error: `Plugin "${id}" not found` });
+    const plugins = harness.listPlugins(repoRoot);
+    broadcastSync({ type: 'HARNESS_PLUGINS_UPDATED', payload: { plugins } });
+    return { plugin: updated, plugins };
+  });
+
   app.post('/api/reload', async () => {
     const discoveredSkills = skills.discoverSkills();
     harness.ensureWorkspaceHarness(repoRoot);

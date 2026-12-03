@@ -34,6 +34,58 @@ function isSyntheticUserPrompt(text: string): boolean {
 }
 
 /**
+ * Replaces older image_url parts (beyond the newest `keepRecentImages`) with compact
+ * text placeholders so stale screenshots don't exhaust Strata VRAM/KV cache.
+ */
+export function offloadStaleImages(
+  messages: PrunableMessage[],
+  keepRecentImages = 2
+): { messages: PrunableMessage[]; offloadedCount: number } {
+  const keepCount = Math.max(0, keepRecentImages);
+  const imagePositions: Array<{ msgIdx: number; partIdx: number }> = [];
+
+  for (let i = 0; i < messages.length; i++) {
+    const content = messages[i]?.content;
+    if (!Array.isArray(content)) continue;
+    for (let j = 0; j < content.length; j++) {
+      const part = content[j];
+      if (part && typeof part === 'object' && part.type === 'image_url') {
+        imagePositions.push({ msgIdx: i, partIdx: j });
+      }
+    }
+  }
+
+  if (imagePositions.length <= keepCount) {
+    return { messages, offloadedCount: 0 };
+  }
+
+  const cutoff = imagePositions.length - keepCount;
+  const toOffload = new Map<number, Set<number>>();
+  for (let k = 0; k < cutoff; k++) {
+    const pos = imagePositions[k];
+    if (!toOffload.has(pos.msgIdx)) toOffload.set(pos.msgIdx, new Set());
+    toOffload.get(pos.msgIdx)!.add(pos.partIdx);
+  }
+
+  let offloadedCount = 0;
+  const nextMessages = messages.map((m, idx) => {
+    const partSet = toOffload.get(idx);
+    if (!partSet || !Array.isArray(m.content)) return m;
+    const updatedParts = m.content.map((part: any, pIdx: number) => {
+      if (!partSet.has(pIdx)) return part;
+      offloadedCount++;
+      return {
+        type: 'text',
+        text: '[Image omitted from older turn to preserve VRAM/KV budget]',
+      };
+    });
+    return { ...m, content: updatedParts };
+  });
+
+  return { messages: nextMessages, offloadedCount };
+}
+
+/**
  * Automatically compacts a conversation's message array when it crosses `thresholdChars`.
  * Preserves:
  * 1. The system prompt (index 0)
@@ -46,14 +98,16 @@ export function autoCompactMessages(
   keepRecentCount = 6,
   options?: AutoCompactionOptions
 ): AutoCompactionResult {
-  const previousChars = messages.reduce((sum, m) => sum + measureMessageLength(m), 0);
+  const { messages: imageOffloadedMessages } = offloadStaleImages(messages, 2);
+  const workingMessages = imageOffloadedMessages;
+  const previousChars = workingMessages.reduce((sum, m) => sum + measureMessageLength(m), 0);
   const previousTokens = Math.max(1, Math.ceil(previousChars / 4));
   const shouldForce = Boolean(options?.forceCompact) || thresholdChars <= 200;
   const effectivePruneBudget =
     options?.pruneBudgetChars ?? (shouldForce ? Math.max(thresholdChars, 32000) : thresholdChars);
 
   const fallbackPrune = () => {
-    const pruned = pruneChatMessages(messages, effectivePruneBudget);
+    const pruned = pruneChatMessages(workingMessages, effectivePruneBudget);
     const afterChars = pruned.reduce((sum, m) => sum + measureMessageLength(m), 0);
     const didPrune = afterChars < previousChars;
     const summaryText = didPrune
@@ -66,31 +120,31 @@ export function autoCompactMessages(
       compactedChars: afterChars,
       previousTokens,
       compactedTokens: Math.max(1, Math.ceil(afterChars / 4)),
-      compactedTurnCount: didPrune ? Math.max(0, messages.length - keepRecentCount) : 0,
+      compactedTurnCount: didPrune ? Math.max(0, workingMessages.length - keepRecentCount) : 0,
       summary: summaryText,
       distilledMemory: summaryText,
     };
   };
 
   // If below threshold (and not forced) or too few messages to compact, return pruned messages directly
-  if ((!shouldForce && previousChars <= thresholdChars) || messages.length <= keepRecentCount + 2) {
+  if ((!shouldForce && previousChars <= thresholdChars) || workingMessages.length <= keepRecentCount + 2) {
     return fallbackPrune();
   }
 
-  const systemMsg = messages[0]?.role === 'system' ? messages[0] : null;
+  const systemMsg = workingMessages[0]?.role === 'system' ? workingMessages[0] : null;
   const startIdx = systemMsg ? 1 : 0;
-  let recentBoundary = Math.max(startIdx + 1, messages.length - keepRecentCount);
+  let recentBoundary = Math.max(startIdx + 1, workingMessages.length - keepRecentCount);
 
   // Never split an assistant(tool_calls) message from its role:'tool' replies at recentBoundary.
-  while (recentBoundary > startIdx && messages[recentBoundary]?.role === 'tool') {
+  while (recentBoundary > startIdx && workingMessages[recentBoundary]?.role === 'tool') {
     recentBoundary--;
   }
-  if (recentBoundary <= startIdx || messages[recentBoundary]?.role === 'tool') {
+  if (recentBoundary <= startIdx || workingMessages[recentBoundary]?.role === 'tool') {
     return fallbackPrune();
   }
 
-  const middleMessages = messages.slice(startIdx, recentBoundary);
-  const recentMessages = messages.slice(recentBoundary);
+  const middleMessages = workingMessages.slice(startIdx, recentBoundary);
+  const recentMessages = workingMessages.slice(recentBoundary);
 
   const userObjectives: string[] = [];
   const toolSummaries: string[] = [];

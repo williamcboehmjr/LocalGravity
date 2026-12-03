@@ -19,6 +19,29 @@
         "C:\\Users\\Sue\\Desktop",
         "C:\\Users\\Sue\\Documents"
       ]
+    },
+    "godot-mcp": {
+      "command": "node",
+      "args": [
+        "E:\\Github\\MCP\\godot-mcp\\build\\index.js"
+      ],
+      "env": {
+        "GODOT_PATH": "C:\\Users\\Sue\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\\Godot_v4.7.2-stable_win64.exe"
+      }
+    },
+    "unity-mcp": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mcpforunityserver",
+        "mcp-for-unity"
+      ]
+    },
+    "unreal-mcp": {
+      "command": "node",
+      "args": [
+        "E:\\Github\\MCP\\unreal-mcp\\dist\\bin.js"
+      ]
     }
   }
 }

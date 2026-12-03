@@ -12,6 +12,38 @@ interface AgentEmbedWidgetProps {
  * Sandboxed generative UI embed rendered inline for <agent-embed src="...">.
  * Resolves local artifact IDs/paths to /api/artifacts/:id/raw or /api/workspace/file.
  */
+interface EmbedBoundaryState {
+  hasError: boolean;
+  errorMsg: string;
+}
+
+class EmbedErrorBoundary extends React.Component<{ children: React.ReactNode; title?: string }, EmbedBoundaryState> {
+  constructor(props: { children: React.ReactNode; title?: string }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(err: Error): EmbedBoundaryState {
+    return { hasError: true, errorMsg: err?.message || 'Failed to render embedded widget' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="my-2 rounded-xl border border-rose-500/35 bg-rose-950/25 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <span>Embedded UI "{this.props.title || 'Widget'}" crashed cleanly: {this.state.errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, errorMsg: '' })}
+            className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const AgentEmbedWidget: React.FC<AgentEmbedWidgetProps> = ({ src, fallbackText }) => {
   const apiBaseUrl = useSessionStore((s) => s.apiBaseUrl);
   const { artifacts, setActiveArtifactId, setActiveArtifactDoc, setActiveTab } = useArtifactStore();
@@ -128,3 +160,9 @@ export const AgentEmbedWidget: React.FC<AgentEmbedWidgetProps> = ({ src, fallbac
     </div>
   );
 };
+
+export const SafeAgentEmbedWidget: React.FC<AgentEmbedWidgetProps> = (props) => (
+  <EmbedErrorBoundary title={props.src}>
+    <AgentEmbedWidget {...props} />
+  </EmbedErrorBoundary>
+);

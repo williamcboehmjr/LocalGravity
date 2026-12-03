@@ -23,6 +23,9 @@ export const DEFAULT_CORE_TOOL_NAMES = [
   'manage_files',
   'http_request',
   'write_artifact',
+  'render_ui',
+  'present_deliverable',
+  'search_sessions',
   'invoke_subagent',
   'manage_task',
   'schedule',
@@ -180,13 +183,115 @@ export function selectScopedTools(opts: SelectScopedToolsOptions): any[] {
 
   const scopedBuiltin = allBuiltinAndSkill.filter((t) => allowed.has(getToolName(t)));
   const hasNativeComfy = scopedBuiltin.some((t) => getToolName(t) === 'comfyui');
-  const explicitComfyMcpMention = /\bcomfy[-_]mcp\b|@comfy/i.test(prompt);
-  const filteredMcp = hasNativeComfy && !explicitComfyMcpMention
-    ? opts.mcpTools.filter((t) => {
-        const n = getToolName(t).toLowerCase();
-        return !(n.includes('comfy') && /(run_workflow|generate_image|run_template)$/.test(n));
-      })
-    : opts.mcpTools;
+  const explicitComfyMcpMention = /\bcomfy(?:ui)?[-_\s]?mcp\b|@comfy/i.test(prompt);
+  const COMFY_MCP_CORE_SUFFIXES = new Set([
+    'server_info',
+    'launch_comfyui',
+    'generate_image',
+    'run_workflow',
+    'run_template',
+    'job',
+    'fetch_outputs',
+    'search_models',
+    'search_templates',
+    'system_stats',
+    'free_memory',
+    'get_logs',
+  ]);
+  const UNITY_MCP_CORE_SUFFIXES = new Set([
+    'manage_scene',
+    'manage_gameobject',
+    'manage_material',
+    'manage_components',
+    'manage_script',
+    'create_script',
+    'execute_code',
+    'batch_execute',
+    'manage_asset',
+    'manage_editor',
+    'read_console',
+    'find_gameobjects',
+    'execute_menu_item',
+    'run_tests',
+    'set_active_instance',
+    'read_resource',
+    'list_resources',
+  ]);
+  const UNREAL_MCP_CORE_SUFFIXES = new Set([
+    'set_unreal_engine_path',
+    'set_unreal_project_path',
+    'editor_project_info',
+    'editor_get_map_info',
+    'editor_get_world_outliner',
+    'editor_list_assets',
+    'editor_search_assets',
+    'editor_create_object',
+    'editor_update_object',
+    'editor_delete_object',
+    'editor_run_python',
+    'editor_console_command',
+    'editor_take_screenshot',
+  ]);
+  const GODOT_MCP_CORE_SUFFIXES = new Set([
+    'launch_editor',
+    'run_project',
+    'get_debug_output',
+    'stop_project',
+    'get_godot_version',
+    'list_projects',
+    'get_project_info',
+    'create_scene',
+    'add_node',
+    'save_scene',
+  ]);
+  const wantGithubMcp = /\b(github|pull request|pr\b|issue|repo|commit|branch)\b/i.test(prompt);
+  const wantMemoryMcp = /\b(memory|knowledge graph|entity|entities|remember)\b/i.test(prompt);
+  const wantSqliteMcp = /\b(sqlite|sql|database|db|table|query)\b/i.test(prompt);
+  const wantWebFetchMcp = wantVisionDocBrowser || /\b(fetch|web|search|docs|documentation|context7|parallel)\b/i.test(prompt);
+  const wantTimeMcp = /\b(time|timezone|clock|date)\b/i.test(prompt);
+  const wantUnrealMcp = /\b(unreal|ue5|ue\s*5\.?\d*|blueprint|uproject|niagara|lumen|nanite|sequencer)\b/i.test(prompt);
+  const wantUnityMcp = /\b(unity|unity3d|gameobject|prefab|monobehaviour|urp|hdrp|scene|csharp|c#)\b/i.test(prompt);
+  const wantGodotMcp = /\b(godot|gdscript|\.tscn|\.tres|node2d|node3d|characterbody)\b/i.test(prompt);
+
+  const filteredMcp = opts.mcpTools.filter((t) => {
+    const name = getToolName(t);
+    const lower = name.toLowerCase();
+    if (name === 'call_mcp_tool') return true;
+    if (previouslyUsed.has(name) || promptLower.includes(lower)) return true;
+
+    if (lower.startsWith('mcp_comfy-mcp_') || lower.startsWith('mcp_comfy_')) {
+      if (!wantComfyMedia) return false;
+      if (hasNativeComfy && !explicitComfyMcpMention && /(run_workflow|generate_image|run_template)$/.test(lower)) {
+        return false;
+      }
+      const suffix = lower.replace(/^mcp_comfy(?:[-_]mcp)?_/, '');
+      return COMFY_MCP_CORE_SUFFIXES.has(suffix);
+    }
+    if (lower.startsWith('mcp_playwright_')) return wantVisionDocBrowser;
+    if (lower.startsWith('mcp_github_')) return wantGithubMcp;
+    if (lower.startsWith('mcp_memory_')) return wantMemoryMcp;
+    if (lower.startsWith('mcp_sqlite_')) return wantSqliteMcp;
+    if (lower.startsWith('mcp_fetch_') || lower.startsWith('mcp_local-fetch_') || lower.startsWith('mcp_context7_') || lower.startsWith('mcp_parallel_')) {
+      return wantWebFetchMcp;
+    }
+    if (lower.startsWith('mcp_time_')) return wantTimeMcp;
+    if (lower.startsWith('mcp_unreal-mcp_') || lower.startsWith('mcp_unreal_')) {
+      if (!wantUnrealMcp) return false;
+      const suffix = lower.replace(/^mcp_unreal(?:[-_]mcp)?_/, '');
+      return suffix === 'invoke' || UNREAL_MCP_CORE_SUFFIXES.has(suffix);
+    }
+    if (lower.startsWith('mcp_unity-mcp_') || lower.startsWith('mcp_unity_')) {
+      if (!wantUnityMcp) return false;
+      const suffix = lower.replace(/^mcp_unity(?:[-_]mcp)?_/, '');
+      return suffix === 'invoke' || UNITY_MCP_CORE_SUFFIXES.has(suffix);
+    }
+    if (lower.startsWith('mcp_godot-mcp_') || lower.startsWith('mcp_godot_')) {
+      if (!wantGodotMcp) return false;
+      const suffix = lower.replace(/^mcp_godot(?:[-_]mcp)?_/, '');
+      return suffix === 'invoke' || GODOT_MCP_CORE_SUFFIXES.has(suffix);
+    }
+    return true;
+  });
 
   return dedupeSchemasByName([
     ...scopedBuiltin,

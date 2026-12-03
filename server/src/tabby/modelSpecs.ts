@@ -40,14 +40,35 @@ export interface TabbyEngineTelemetry {
   tabbyUrl: string;
   activeTier: ModelTier;
   activeModel: string;
+  activeProfile?: string;
   swapStatus: 'idle' | 'swapping' | 'ready' | 'generating' | 'error';
   lastSwapDurationMs: number;
   tokensPerSec: number;
+  lastGenTokPerSec?: number;
+  lastPromptEvalTokPerSec?: number;
+  lastPromptTokens?: number;
+  lastCompletionTokens?: number;
+  lastLatencyMs?: number;
+  kvBudgetTokens?: number;
   cacheMode: 'Q4';
   autosplitReserveMb: number;
   draftMode: 'ngram';
   hybridDraftTokens: number;
   sysramCache: Record<ModelTier, SysRamWarmStatus>;
+}
+
+export const REASONING_BUDGET_TOKEN_CAPS: Record<ThinkingBudget, number> = {
+  off: 0,
+  fast: 2048,
+  low: 2048,
+  medium: 4096,
+  deep: 8192,
+  high: 8192,
+  xhigh: 16384,
+};
+
+export function resolveReasoningTokenCap(budget: ThinkingBudget): number {
+  return REASONING_BUDGET_TOKEN_CAPS[budget] ?? 2048;
 }
 
 export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {

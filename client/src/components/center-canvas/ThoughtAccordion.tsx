@@ -148,11 +148,14 @@ export const ThoughtAccordion: React.FC<ThoughtAccordionProps> = ({
     }
   };
 
-  if (!thought && !isStreaming) return null;
+  const cleanThought = (thought || '').trim();
+  if (!cleanThought && !isStreaming) return null;
 
   const seconds = Math.max(0.1, liveMs / 1000);
   const formattedTime = seconds >= 10 ? `${Math.round(seconds)}s` : `${seconds.toFixed(1)}s`;
-  const effectiveTokens = tokenCount || Math.max(1, Math.ceil((thought || '').length / 4));
+  const effectiveTokens = cleanThought
+    ? tokenCount || Math.max(1, Math.ceil(cleanThought.length / 4))
+    : 0;
 
   return (
     <div className="py-0.5 select-none">
@@ -191,7 +194,7 @@ export const ThoughtAccordion: React.FC<ThoughtAccordionProps> = ({
           }`}
         >
           <div ref={contentRef}>
-            {thought || 'Analyzing request and context...'}
+            {cleanThought || 'Reading prompt & planning next step...'}
             {isStreaming && (
               <span className="inline-block w-1.5 h-3.5 bg-[#8AB4F8] animate-pulse ml-1 align-middle" />
             )}

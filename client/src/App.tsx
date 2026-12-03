@@ -818,14 +818,42 @@ export const App: React.FC = () => {
         <header className="h-11 shrink-0 px-4 flex items-center justify-between bg-[#0c0d0e] border-b border-[#1f2023] z-10 select-none">
           <div className="flex items-center gap-2 min-w-0">
             {!showLeftRail && (
-              <button
-                type="button"
-                onClick={() => setShowLeftRail(true)}
-                className="p-1.5 hover:bg-[#1E1E20] rounded-md text-[#8E8E93] hover:text-[#E3E3E3] mr-0.5 shrink-0"
-                title="Open Projects & Conversations"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowLeftRail(true)}
+                  className="p-1.5 hover:bg-[#1E1E20] rounded-md text-[#8E8E93] hover:text-[#E3E3E3] mr-0.5 shrink-0"
+                  title="Open Projects & Conversations"
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={threadHistoryIndex <= 0}
+                    onClick={() => {
+                      const target = goBackThread();
+                      if (target) void handleSelectThread(target, { keepMobileDrawer: true });
+                    }}
+                    className="p-1 rounded-md text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#1E1E20] disabled:opacity-30 disabled:pointer-events-none"
+                    title="Previous Conversation"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={threadHistoryIndex >= threadHistory.length - 1}
+                    onClick={() => {
+                      const target = goForwardThread();
+                      if (target) void handleSelectThread(target, { keepMobileDrawer: true });
+                    }}
+                    className="p-1 rounded-md text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#1E1E20] disabled:opacity-30 disabled:pointer-events-none"
+                    title="Next Conversation"
+                  >
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
             )}
 
             <div className="flex items-center gap-1.5 text-[14px] sm:text-[14.5px] min-w-0 truncate">

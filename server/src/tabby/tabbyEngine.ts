@@ -30,6 +30,8 @@ import { hasConsecutiveRepetition, deduplicateRepeatedSequences } from './textNo
 export {
   TIER_SPECS,
   THINKING_BUDGET_SPECS,
+  REASONING_BUDGET_TOKEN_CAPS,
+  resolveReasoningTokenCap,
   isStrataOrchestratorTier,
   isStrataTier,
   getStrataProfileForTier,
@@ -38,6 +40,7 @@ export type { TierModelSpec, SysRamWarmStatus, TabbyEngineTelemetry } from './mo
 import {
   TIER_SPECS,
   THINKING_BUDGET_SPECS,
+  resolveReasoningTokenCap,
   isStrataOrchestratorTier,
   isStrataTier,
   getStrataProfileForTier,
@@ -75,6 +78,11 @@ export class TabbyEngine implements InferenceBackend {
   private activeGenerationCount = 0;
   private lastSwapDurationMs = 840;
   private tokensPerSec = 68.4;
+  private lastGenTokPerSec = 68.4;
+  private lastPromptEvalTokPerSec = 0;
+  private lastPromptTokens = 0;
+  private lastCompletionTokens = 0;
+  private lastLatencyMs = 0;
   private connected = false;
   private sysramCache: Record<ModelTier, SysRamWarmStatus>;
   private pinnedBuffers = new Map<string, Buffer>();
@@ -640,16 +648,28 @@ export class TabbyEngine implements InferenceBackend {
   public getTelemetry(): TabbyEngineTelemetry {
     const spec = TIER_SPECS[this.activeTier];
     const isGoogle = this.googleEngine.getProvider() === 'google_ai_studio';
+    const activeProfile = this.sidecar?.getActiveProfile?.() || getStrataProfileForTier(this.activeTier);
+    const kvBudgetTokens =
+      this.activeTier === 'inkling' || this.activeTier === 'inkling_orch' ? 26624 : spec.maxSeqLen;
     return {
       connected: isGoogle ? true : this.connected,
       tabbyUrl: this.tabbyBaseUrl,
       activeTier: this.activeTier,
       activeModel: this.resolveDiskModelName(this.activeTier),
+      activeProfile: isGoogle ? this.googleEngine.getSelectedModel() : activeProfile,
       swapStatus: isGoogle ? 'ready' : this.swapStatus,
       lastSwapDurationMs: this.lastSwapDurationMs,
       tokensPerSec: isGoogle
         ? this.googleEngine.getLastTokensPerSec() || this.tokensPerSec
         : this.tokensPerSec,
+      lastGenTokPerSec: isGoogle
+        ? this.googleEngine.getLastTokensPerSec() || this.lastGenTokPerSec
+        : this.lastGenTokPerSec,
+      lastPromptEvalTokPerSec: this.lastPromptEvalTokPerSec,
+      lastPromptTokens: this.lastPromptTokens,
+      lastCompletionTokens: this.lastCompletionTokens,
+      lastLatencyMs: this.lastLatencyMs,
+      kvBudgetTokens,
       cacheMode: spec.cacheMode,
       autosplitReserveMb: spec.autosplitReserve[0],
       draftMode: spec.draftMode,
@@ -1054,6 +1074,11 @@ export class TabbyEngine implements InferenceBackend {
       headers['x-api-key'] = this.apiKey;
     }
 
+    const enableThinking = stepThinkingEnabled && !shouldPrefillClosedThink;
+    const cappedThinkingTokens = Math.min(
+      effectiveMaxThinkingTokens,
+      resolveReasoningTokenCap(params.thinkingBudget)
+    );
     const requestBody: Record<string, any> = {
       model: desiredModel,
       messages: effectiveMessages,
@@ -1071,8 +1096,10 @@ export class TabbyEngine implements InferenceBackend {
       presence_penalty: 0.15,
       frequency_penalty: 0.1,
       chat_template_kwargs: {
-        enable_thinking: params.thinkingBudget === 'deep' && !shouldPrefillClosedThink,
+        enable_thinking: enableThinking,
       },
+      ...(!enableThinking ? { reasoning_effort: 'none' } : {}),
+      thinking_budget_tokens: enableThinking ? cappedThinkingTokens : 0,
     };
 
     // Pre-close <think></think> when thinking is off/fast or on deep follow-up tool steps (>2) so tool loops execute rapidly
@@ -1092,13 +1119,17 @@ export class TabbyEngine implements InferenceBackend {
         requestBody.reasoning_budget_tokens = 0;
         requestBody.thinking_budget_tokens = 0;
       } else {
+        const cappedBudget = Math.min(
+          activeCfg.reasoningBudgetTokens,
+          resolveReasoningTokenCap(params.thinkingBudget) || activeCfg.reasoningBudgetTokens
+        );
         requestBody.chat_template_kwargs = {
           enable_thinking: true,
           reasoning_effort: activeCfg.reasoningEffort,
         };
         requestBody.reasoning_effort = activeCfg.reasoningEffort;
-        requestBody.reasoning_budget_tokens = activeCfg.reasoningBudgetTokens;
-        requestBody.thinking_budget_tokens = activeCfg.reasoningBudgetTokens;
+        requestBody.reasoning_budget_tokens = cappedBudget;
+        requestBody.thinking_budget_tokens = cappedBudget;
       }
     }
 
@@ -1574,6 +1605,19 @@ export class TabbyEngine implements InferenceBackend {
             finishReason = String(choice0.finish_reason);
           }
 
+          if (parsed?.timings && typeof parsed.timings === 'object') {
+            const t = parsed.timings;
+            if (typeof t.prompt_per_second === 'number' && t.prompt_per_second > 0) {
+              this.lastPromptEvalTokPerSec = Number(t.prompt_per_second.toFixed(1));
+            }
+            if (typeof t.predicted_per_second === 'number' && t.predicted_per_second > 0) {
+              this.lastGenTokPerSec = Number(t.predicted_per_second.toFixed(1));
+              this.tokensPerSec = this.lastGenTokPerSec;
+            }
+            if (typeof t.prompt_n === 'number') this.lastPromptTokens = t.prompt_n;
+            if (typeof t.predicted_n === 'number') this.lastCompletionTokens = t.predicted_n;
+          }
+
           if (parsed?.usage && typeof parsed.usage === 'object') {
             const u = parsed.usage;
             const promptTokens = Number(u.prompt_tokens ?? u.promptTokens ?? 0);
@@ -1584,6 +1628,8 @@ export class TabbyEngine implements InferenceBackend {
               u.completion_tokens_details?.reasoning_tokens ??
               u.reasoning_tokens ??
               u.thinking_tokens;
+            if (promptTokens > 0) this.lastPromptTokens = promptTokens;
+            if (completionTokens > 0) this.lastCompletionTokens = completionTokens;
             apiUsage = {
               promptTokens,
               completionTokens,
@@ -1595,8 +1641,9 @@ export class TabbyEngine implements InferenceBackend {
           const delta = choice0?.delta;
           if (!delta) return;
 
-          if (delta.reasoning_content) {
-            emitThought(String(delta.reasoning_content));
+          const reasoningChunk = delta.reasoning_content ?? delta.reasoning ?? delta.thinking;
+          if (reasoningChunk) {
+            emitThought(String(reasoningChunk));
           }
 
           if (delta.content) {
@@ -1996,10 +2043,18 @@ export class TabbyEngine implements InferenceBackend {
       if (apiUsage) {
         if (apiUsage.completionTokens > 0) {
           outputTokens = apiUsage.completionTokens;
+          this.lastCompletionTokens = apiUsage.completionTokens;
+        }
+        if (apiUsage.promptTokens > 0) {
+          this.lastPromptTokens = apiUsage.promptTokens;
         }
         if (stepThinkingEnabled && typeof apiUsage.thinkingTokens === 'number') {
           thinkingTokens = apiUsage.thinkingTokens;
         }
+      }
+      this.lastLatencyMs = Math.max(1, Math.round(performance.now() - startTime));
+      if (this.tokensPerSec > 0) {
+        this.lastGenTokPerSec = this.tokensPerSec;
       }
 
       return {

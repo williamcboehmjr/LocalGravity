@@ -817,6 +817,60 @@ export const BUILTIN_TOOLS_SCHEMA = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'render_ui',
+      description:
+        'Render an interactive inline Generative UI card/dashboard in chat via sandboxed iframe (persisted as an HTML artifact). Use mode="json" with a structured spec (kpi, table, bar_chart, kv, callout, checklist) or mode="html" with self-contained HTML/CSS/JS.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short card title' },
+          mode: { type: 'string', enum: ['json', 'html'], description: 'Rendering mode (default: json)' },
+          spec: {
+            type: 'object',
+            description: 'Declarative UI spec { subtitle?, blocks: [{ type, title?, items?, columns?, rows?, text?, tone?, unit? }] }',
+          },
+          html: { type: 'string', description: 'Self-contained HTML/CSS/JS when mode="html"' },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'present_deliverable',
+      description:
+        'Declare final output files generated during this turn (verified on disk) and present clickable links to the user.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Single file path to deliver' },
+          paths: { type: 'array', items: { type: 'string' }, description: 'Array of file paths to deliver' },
+          labels: { type: 'object', description: 'Optional map of path/filename -> human label' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_sessions',
+      description:
+        'Full-text search prior LocalGravity conversation history (SQLite FTS5) to recall past solutions, commands, and paths across threads.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search terms or keywords' },
+          limit: { type: 'number', description: 'Max results to return (default 8)' },
+          include_current: { type: 'boolean', description: 'Include current thread messages (default false)' },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ];
 
 export const SWARM_TOOLS_SCHEMA = [

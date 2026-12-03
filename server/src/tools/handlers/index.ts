@@ -15,6 +15,9 @@ import * as writeArtifact from './writeArtifact.js';
 import * as comfyui from './comfyui.js';
 import * as runCodeBatch from './runCodeBatch.js';
 import * as reloadHarness from './reloadHarness.js';
+import * as renderUi from './renderUi.js';
+import * as presentDeliverable from './presentDeliverable.js';
+import * as searchSessions from './searchSessions.js';
 import { swarmTool, postMessageTool, readBoardTool, swarmWaitTool } from './swarmTools.js';
 import { FS_TOOL_HANDLERS } from './fsTools.js';
 import { SEARCH_TOOL_HANDLERS } from './searchTools.js';
@@ -41,6 +44,9 @@ export const HANDLER_REGISTRY: Record<string, BuiltinToolHandler> = {
   [comfyui.name]: comfyui.execute,
   [runCodeBatch.name]: runCodeBatch.execute,
   [reloadHarness.name]: reloadHarness.execute,
+  [renderUi.name]: renderUi.execute,
+  [presentDeliverable.name]: presentDeliverable.execute,
+  [searchSessions.name]: searchSessions.execute,
   [swarmTool.name]: swarmTool.execute,
   [postMessageTool.name]: postMessageTool.execute,
   [readBoardTool.name]: readBoardTool.execute,
