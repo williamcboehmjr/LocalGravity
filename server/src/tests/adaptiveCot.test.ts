@@ -48,48 +48,48 @@ function runAdaptiveCotTests() {
   assert.equal(isStrataOrchestratorTier('medium'), true);
   assert.equal(isStrataOrchestratorTier('low'), true);
 
-  // 5. Orchestrator - Swift 1.5 ('medium'): Think Once (Step 1) -> Execute Fast (Step 2+) -> Recover on Error
+  // 5. Orchestrator - Qwen4 35B-A3B ('medium'): Think Once (Step 1) -> Execute Fast (Step 2+) -> Recover on Error
   const medStep1 = computeOrchestratorStepConfig('medium', 1, false);
   assert.equal(medStep1.enableThinking, true);
   assert.equal(medStep1.reasoningEffort, 'high');
   assert.equal(medStep1.reasoningBudgetTokens, 2560);
   assert.equal(medStep1.prefillClosedThink, false);
-  assert.equal(medStep1.targetStrataProfile, 'swift-1.5-iq2_xs');
+  assert.equal(medStep1.targetStrataProfile, 'qwen4-35b-a3b');
 
   const medStep2 = computeOrchestratorStepConfig('medium', 2, false);
   assert.equal(medStep2.enableThinking, false);
   assert.equal(medStep2.reasoningEffort, 'none');
   assert.equal(medStep2.reasoningBudgetTokens, 0);
   assert.equal(medStep2.prefillClosedThink, true);
-  assert.equal(medStep2.targetStrataProfile, 'swift-1.5-iq2_xs');
+  assert.equal(medStep2.targetStrataProfile, 'qwen4-35b-a3b');
 
   const medRecover = computeOrchestratorStepConfig('medium', 3, true);
   assert.equal(medRecover.hadToolError, true);
   assert.equal(medRecover.enableThinking, true);
   assert.equal(medRecover.reasoningEffort, 'medium');
   assert.equal(medRecover.reasoningBudgetTokens, 1024);
-  assert.equal(medRecover.targetStrataProfile, 'swift-1.5-iq2_xs');
+  assert.equal(medRecover.targetStrataProfile, 'qwen4-35b-a3b');
 
-  // 6. Orchestrator - Qwen 3.6 35B MoE - Swift 1.5 ('low'): Swift Plan -> Qwen 3.6 Fast Build -> Swift Recover
+  // 6. Orchestrator - Qwen4 35B-A3B ('low'): Plan -> Execute Fast -> Recover
   const lowStep1 = computeOrchestratorStepConfig('low', 1, false);
   assert.equal(lowStep1.enableThinking, true);
   assert.equal(lowStep1.reasoningEffort, 'high');
   assert.equal(lowStep1.reasoningBudgetTokens, 2560);
-  assert.equal(lowStep1.targetStrataProfile, 'swift-1.5-iq2_xs');
+  assert.equal(lowStep1.targetStrataProfile, 'qwen4-35b-a3b');
 
   const lowStep2 = computeOrchestratorStepConfig('low', 2, false);
   assert.equal(lowStep2.enableThinking, false);
   assert.equal(lowStep2.reasoningEffort, 'none');
   assert.equal(lowStep2.reasoningBudgetTokens, 0);
   assert.equal(lowStep2.prefillClosedThink, true);
-  assert.equal(lowStep2.targetStrataProfile, 'qwen36-ud-q4_k_xl');
+  assert.equal(lowStep2.targetStrataProfile, 'qwen4-35b-a3b');
 
   const lowRecover = computeOrchestratorStepConfig('low', 4, true);
   assert.equal(lowRecover.hadToolError, true);
   assert.equal(lowRecover.enableThinking, true);
   assert.equal(lowRecover.reasoningEffort, 'medium');
   assert.equal(lowRecover.reasoningBudgetTokens, 1024);
-  assert.equal(lowRecover.targetStrataProfile, 'swift-1.5-iq2_xs');
+  assert.equal(lowRecover.targetStrataProfile, 'qwen4-35b-a3b');
 
   // 7. Inkling 2 Mini ('inkling' & 'inkling_orch'): Think Fast (Step 1) -> Execute Fast w/ No Thinking (Step 2+) -> Recover
   assert.equal(isStrataOrchestratorTier('inkling'), false);

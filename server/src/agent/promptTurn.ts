@@ -181,7 +181,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       ? effectiveCompanionBrain === 'ollama_vision'
         ? `ComfyUI Vision (${effectiveOllamaModel} → ${studioCfg.defaultWorkflow})`
         : `ComfyUI Studio (${studioCfg.defaultWorkflow})`
-      : tabby.resolveDiskModelName?.(params.tier) || 'swift-1.5-iq2_xs';
+      : tabby.resolveDiskModelName?.(params.tier) || 'qwen4-35b-a3b';
 
     send({
       type: 'TURN_STARTED',

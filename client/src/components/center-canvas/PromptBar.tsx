@@ -65,9 +65,9 @@ interface PromptBarProps {
 }
 
 const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
-  high: { name: 'Swift 1.5 Flash-Next', sub: 'Strata IQ2_XS + Vision • Single Model' },
-  medium: { name: 'Orchestrator - Swift 1.5', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
-  low: { name: 'Orchestrator - Swift 1.5', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
+  high: { name: 'Qwen4 35B-A3B', sub: 'Strata Balanced + PLE-Q8 + MTP + Vision • 128K' },
+  medium: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
+  low: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
   inkling: { name: 'Inkling 2 Mini', sub: 'Strata SQ-10 + DSpark + Vision • 100% VRAM' },
   inkling_orch: {
     name: 'Orchestrator - Inkling 2 Mini',

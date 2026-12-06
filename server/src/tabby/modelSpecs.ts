@@ -74,11 +74,11 @@ export function resolveReasoningTokenCap(budget: ThinkingBudget): number {
 export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
   low: {
     tier: 'low',
-    displayName: 'Orchestrator - Qwen 3.6 35B MoE - Swift 1.5',
-    shortLabel: 'Orch: Qwen 3.6 35B → Swift 1.5',
-    modelName: 'orchestrator-qwen36-35b-swift-1.5',
-    fallbackFolderNames: ['qwen36-UD-Q4_K_XL', 'Swift-1.5', 'Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS'],
-    bpw: 'IQ2_XS Plan → UD-Q4_K_XL Execute',
+    displayName: 'Orchestrator - Qwen4 35B-A3B',
+    shortLabel: 'Orch: Qwen4 35B-A3B',
+    modelName: 'orchestrator-qwen4-35b-a3b',
+    fallbackFolderNames: ['Qwen4-35B-A3B'],
+    bpw: 'Think-Once → Fast Execute (PLE-Q8 + MTP)',
     maxSeqLen: 65536,
     cacheMode: 'Q4',
     autosplitReserve: [256],
@@ -89,16 +89,11 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
   },
   medium: {
     tier: 'medium',
-    displayName: 'Orchestrator - Swift 1.5',
-    shortLabel: 'Orch: Swift 1.5',
-    modelName: 'orchestrator-swift-1.5',
-    fallbackFolderNames: [
-      'Swift-1.5',
-      'Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS',
-      'Qwen3.8-Flash-Next-IQ3_S',
-      'Qwen3.8-Flash-Next-IQ3_XXS',
-    ],
-    bpw: 'IQ2_XS Think-Once → Fast Execute',
+    displayName: 'Orchestrator - Qwen4 35B-A3B',
+    shortLabel: 'Orch: Qwen4 35B-A3B',
+    modelName: 'orchestrator-qwen4-35b-a3b',
+    fallbackFolderNames: ['Qwen4-35B-A3B'],
+    bpw: 'Balanced Strata Think-Once → Fast Execute',
     maxSeqLen: 65536,
     cacheMode: 'Q4',
     autosplitReserve: [256],
@@ -109,17 +104,11 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
   },
   high: {
     tier: 'high',
-    displayName: 'Swift 1.5 Flash-Next',
-    shortLabel: 'Swift 1.5',
-    modelName: 'swift-1.5-iq2_xs',
-    fallbackFolderNames: [
-      'Swift-1.5',
-      'Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS',
-      'Qwen3.8-Flash-Next-IQ3_S',
-      'Qwen3.8-Flash-Next-IQ3_XXS',
-      'Qwen3.8-Flash-Next',
-    ],
-    bpw: 'IQ2_XS (Sparse MoE + Vision)',
+    displayName: 'Qwen4 35B-A3B',
+    shortLabel: 'Qwen4 35B-A3B',
+    modelName: 'qwen4-35b-a3b',
+    fallbackFolderNames: ['Qwen4-35B-A3B'],
+    bpw: 'Balanced Strata + PLE-Q8 + MTP + Vision',
     maxSeqLen: 65536,
     cacheMode: 'Q4',
     autosplitReserve: [256],
@@ -178,9 +167,9 @@ export function isStrataTier(tier?: ModelTier): boolean {
   return tier === 'high' || tier === 'inkling' || isStrataOrchestratorTier(tier);
 }
 
-export function getStrataProfileForTier(tier?: ModelTier): 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10' {
+export function getStrataProfileForTier(tier?: ModelTier): 'qwen4-35b-a3b' | 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10' {
   if (tier === 'inkling' || tier === 'inkling_orch') return 'inkling-2-mini-sq-10';
-  return 'swift-1.5-iq2_xs';
+  return 'qwen4-35b-a3b';
 }
 
 export const THINKING_BUDGET_SPECS: Record<

@@ -67,7 +67,7 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   cpuUtilization: 8,
   rttLatencyMs: 2,
   activeTier: 'high',
-  activeModel: 'swift-1.5-iq2_xs',
+  activeModel: 'qwen4-35b-a3b',
   tokensPerSec: 74.2,
   lastSwapDurationMs: 840,
   tabbyConnected: true,

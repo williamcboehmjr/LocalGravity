@@ -98,12 +98,12 @@ export function computeOrchestratorStepConfig(
       reasoningEffort: 'high',
       reasoningBudgetTokens: 2560,
       prefillClosedThink: false,
-      targetStrataProfile: 'swift-1.5-iq2_xs',
+      targetStrataProfile: 'qwen4-35b-a3b',
       executionDirective:
         '[STRATA ORCHESTRATOR — PLAN STEP]: Think concisely once to map out target files, symbols, edge cases, and verification steps, then IMMEDIATELY invoke the first tool(s).',
       modeLabel: isDualModel
-        ? 'Orchestrator Plan (Swift 1.5 → Qwen 3.6 35B • Thinking ON • Step 1)'
-        : 'Orchestrator Plan (Swift 1.5 • Thinking ON • Step 1)',
+        ? 'Orchestrator Plan (Qwen4 35B-A3B • Thinking ON • Step 1)'
+        : 'Orchestrator Plan (Qwen4 35B-A3B • Thinking ON • Step 1)',
     };
   }
 
@@ -116,12 +116,10 @@ export function computeOrchestratorStepConfig(
       reasoningEffort: 'medium',
       reasoningBudgetTokens: 1024,
       prefillClosedThink: false,
-      targetStrataProfile: 'swift-1.5-iq2_xs',
+      targetStrataProfile: 'qwen4-35b-a3b',
       executionDirective:
         '[STRATA ORCHESTRATOR — ERROR RECOVERY]: Previous tool execution reported an error. Diagnose the failure concisely and issue corrective surgical edits or checks.',
-      modeLabel: isDualModel
-        ? `Orchestrator Error Recovery (Swift 1.5 • Thinking ON • Step ${step})`
-        : `Orchestrator Error Recovery (Swift 1.5 • Thinking ON • Step ${step})`,
+      modeLabel: `Orchestrator Error Recovery (Qwen4 35B-A3B • Thinking ON • Step ${step})`,
     };
   }
 
@@ -134,10 +132,10 @@ export function computeOrchestratorStepConfig(
       reasoningEffort: 'none',
       reasoningBudgetTokens: 0,
       prefillClosedThink: true,
-      targetStrataProfile: 'qwen36-ud-q4_k_xl',
+      targetStrataProfile: 'qwen4-35b-a3b',
       executionDirective:
-        '[STRATA FAST BUILDER — QWEN 3.6 35B-A3B • THINKING OFF]: Execute the plan rapidly. Emit tool calls directly with zero deliberation. Prefer surgical edit_file / apply_diff patches over rewriting whole files.',
-      modeLabel: `Fast Builder Execute (Qwen 3.6 35B-A3B • Thinking OFF • Step ${step})`,
+        '[STRATA FAST BUILDER — QWEN4 35B-A3B • THINKING OFF]: Execute the plan rapidly. Emit tool calls directly with zero deliberation. Prefer surgical edit_file / apply_diff patches over rewriting whole files.',
+      modeLabel: `Fast Builder Execute (Qwen4 35B-A3B • Thinking OFF • Step ${step})`,
     };
   }
 
@@ -149,10 +147,10 @@ export function computeOrchestratorStepConfig(
     reasoningEffort: 'none',
     reasoningBudgetTokens: 0,
     prefillClosedThink: true,
-    targetStrataProfile: 'swift-1.5-iq2_xs',
+    targetStrataProfile: 'qwen4-35b-a3b',
     executionDirective:
-      '[STRATA FAST BUILDER — SWIFT 1.5 • THINKING OFF]: Execute the plan rapidly. Emit tool calls directly with zero deliberation. Prefer surgical edit_file / apply_diff patches over rewriting whole files.',
-    modeLabel: `Fast Builder Execute (Swift 1.5 • Thinking OFF • Step ${step})`,
+      '[STRATA FAST BUILDER — QWEN4 35B-A3B • THINKING OFF]: Execute the plan rapidly. Emit tool calls directly with zero deliberation. Prefer surgical edit_file / apply_diff patches over rewriting whole files.',
+    modeLabel: `Fast Builder Execute (Qwen4 35B-A3B • Thinking OFF • Step ${step})`,
   };
 }
 

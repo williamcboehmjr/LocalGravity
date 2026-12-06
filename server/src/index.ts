@@ -573,7 +573,7 @@ export async function createDaemonServer(options?: {
       payload: {
         status: ok ? 'ready' : 'error',
         active_tier: 'high',
-        active_model: 'Qwen 3.8 Flash-Next High',
+        active_model: 'Qwen4 35B-A3B High',
         text: ok ? 'GPU Active & Ready' : 'Failed to wake GPU',
       },
     });

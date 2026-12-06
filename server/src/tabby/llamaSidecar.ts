@@ -5,7 +5,7 @@ import { getPathsConfig } from '../core/pathsConfig.js';
 import { unloadAllOllamaModels } from '../tools/handlers/comfyui/ollamaClient.js';
 
 export type GpuEngineState = 'active' | 'standby' | 'waking';
-export type StrataProfileId = 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10';
+export type StrataProfileId = 'qwen4-35b-a3b' | 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10';
 
 export interface LlamaSidecarDeps {
   spawn?: typeof spawn;
@@ -27,6 +27,7 @@ export interface LlamaMoESidecarConfig {
 }
 
 const PROFILE_CONFIG_FILES: Record<StrataProfileId, string> = {
+  'qwen4-35b-a3b': 'strata-qwen4-35b-a3b.json',
   'swift-1.5-iq2_xs': 'strata-swift-iq2_xs.json',
   'qwen36-ud-q4_k_xl': 'strata-qwen36-ud-q4_k_xl.json',
   'inkling-2-mini-sq-10': 'strata-inkling-2-mini-sq-10.json',
@@ -65,7 +66,7 @@ export class LlamaMoESidecar {
   private proc: ChildProcess | null = null;
   private port: number;
   private state: GpuEngineState = 'standby';
-  private activeProfile: StrataProfileId = 'swift-1.5-iq2_xs';
+  private activeProfile: StrataProfileId = 'qwen4-35b-a3b';
   private modelPath: string;
   private recentLogs: string[] = [];
   private offloadedAt: string | null = null;
@@ -82,7 +83,7 @@ export class LlamaMoESidecar {
     this.port = config?.port || 8080;
     this.modelPath =
       config?.modelPath ||
-      'E:\\Models\\Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS\\Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf';
+      'E:\\Github\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Balanced.strata';
     this.startupTimeoutMs = config?.startupTimeoutMs ?? 120_000;
     this.pollIntervalMs = config?.pollIntervalMs ?? 500;
     this.offloadPollIntervalMs = config?.offloadPollIntervalMs ?? 400;
@@ -118,6 +119,10 @@ export class LlamaMoESidecar {
     const requestedPath = path.join(installDir, PROFILE_CONFIG_FILES[requestedProfile]);
     if (this.deps.existsSync(requestedPath)) {
       return { profile: requestedProfile, configPath: requestedPath };
+    }
+    const qwen4Path = path.join(installDir, PROFILE_CONFIG_FILES['qwen4-35b-a3b']);
+    if (this.deps.existsSync(qwen4Path)) {
+      return { profile: 'qwen4-35b-a3b', configPath: qwen4Path };
     }
     const fallbackProfile: StrataProfileId = 'swift-1.5-iq2_xs';
     const fallbackPath = path.join(installDir, PROFILE_CONFIG_FILES[fallbackProfile]);
@@ -230,7 +235,7 @@ export class LlamaMoESidecar {
    * profile is currently loaded, evicts it cleanly first so the 16 GB VRAM
    * holds the requested model's hot layers while 128 GB SysRAM keeps weights warm.
    */
-  public async ensureRunning(requestedProfile: StrataProfileId = 'swift-1.5-iq2_xs'): Promise<boolean> {
+  public async ensureRunning(requestedProfile: StrataProfileId = 'qwen4-35b-a3b'): Promise<boolean> {
     const resolved = this.resolveProfileConfig(requestedProfile);
     const targetProfile = resolved.profile;
 

@@ -89,7 +89,7 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
   const engineDirectiveLine =
     p.brainProvider === 'google_ai_studio'
       ? `- Active Brain Inference Provider: Google AI Studio API (${p.resolvedModelDisplayName}) — orchestrated by LocalGravity Central Brain without local Strata GPU.`
-      : `- Strata Engine: Active on ${paths.strataUrl} serving "Swift 1.5 Flash-Next" (IQ2_XS + Vision) with 65,536 context, spec=6, and multimodal vision projector.\n` +
+      : `- Strata Engine: Active on ${paths.strataUrl} serving "Qwen4 35B-A3B" (Balanced Strata + PLE-Q8 + MTP + Vision) with 128K context and native vision.\n` +
         `- Strata Root: "${strataDirNorm}"\n` +
         (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '');
 
