@@ -84,11 +84,20 @@ export const COMFY_WORKFLOW_PRESETS: ComfyWorkflowPreset[] = [
   },
   {
     id: 'gemini_image',
-    label: 'Gemini Nano Banana 2.1 (Cloud)',
+    label: 'Nano Banana 3 (Gemini Image)',
     workflow: 'gemini_image',
-    speedHint: 'Instant (~5s, 0 VRAM)',
-    vramHint: '0 MB Local VRAM',
-    stepsHint: 'Cloud',
+    speedHint: 'Cloud · Image Gen, Edit & Search Grounding',
+    vramHint: '0 MB GPU',
+    stepsHint: 'Interactions API',
+    kind: 'cloud',
+  },
+  {
+    id: 'gemini_video',
+    label: 'Gemini Omni 1.2 Flash (Video)',
+    workflow: 'gemini_video',
+    speedHint: 'Cloud · Text/Image to Video',
+    vramHint: '0 MB GPU',
+    stepsHint: 'Interactions API',
     kind: 'cloud',
   },
 ];
@@ -817,8 +826,16 @@ export class ComfyCompanionManager {
       if (!hasToolOutput && params.onToolCallRequest && params.tools && params.tools.length > 0 && lastUser) {
         const userText = typeof lastUser.content === 'string' ? lastUser.content : JSON.stringify(lastUser.content);
         const args = {
-          action: this.config.defaultWorkflow === 'gemini_image' ? 'gemini_image' : 'generate',
-          workflow: this.config.defaultWorkflow === 'gemini_image' ? undefined : this.config.defaultWorkflow,
+          action:
+            this.config.defaultWorkflow === 'gemini_image'
+              ? 'gemini_image'
+              : this.config.defaultWorkflow === 'gemini_video'
+                ? 'gemini_video'
+                : 'generate',
+          workflow:
+            this.config.defaultWorkflow === 'gemini_image' || this.config.defaultWorkflow === 'gemini_video'
+              ? undefined
+              : this.config.defaultWorkflow,
           prompt: userText,
           enhance_prompt: this.config.enhancePrompt,
         };

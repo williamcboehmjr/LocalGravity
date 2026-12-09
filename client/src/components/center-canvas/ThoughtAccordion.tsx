@@ -156,6 +156,13 @@ export const ThoughtAccordion: React.FC<ThoughtAccordionProps> = ({
   const effectiveTokens = cleanThought
     ? tokenCount || Math.max(1, Math.ceil(cleanThought.length / 4))
     : 0;
+  const lastThoughtLine = cleanThought
+    ? cleanThought
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-1)[0] || ''
+    : '';
 
   return (
     <div className="py-0.5 select-none">
@@ -163,15 +170,24 @@ export const ThoughtAccordion: React.FC<ThoughtAccordionProps> = ({
       <button
         type="button"
         onClick={handleToggle}
-        className="group inline-flex items-center gap-1.5 text-[13px] text-[#8E8E93] hover:text-[#E8EAED] transition-colors py-0.5 cursor-pointer focus:outline-none"
+        className="group flex items-center gap-1.5 text-[13px] text-[#8E8E93] hover:text-[#E8EAED] transition-colors py-0.5 cursor-pointer focus:outline-none max-w-full"
       >
-        <span className="font-sans">
+        {isStreaming && (
+          <span className="w-1.5 h-1.5 rounded-full bg-[#8AB4F8] animate-pulse shrink-0" />
+        )}
+        <span className="font-sans shrink-0">
           {isStreaming ? `Thinking (${formattedTime})` : `Thought for ${formattedTime}`}
         </span>
 
         {effectiveTokens > 0 && (
-          <span className="text-[11.5px] text-[#5F6368] hidden sm:inline">
+          <span className="text-[11.5px] text-[#5F6368] shrink-0">
             ({effectiveTokens} tok)
+          </span>
+        )}
+
+        {!isOpen && isStreaming && lastThoughtLine && (
+          <span className="text-[12px] text-[#6E7279] truncate min-w-0">
+            — {lastThoughtLine}
           </span>
         )}
 

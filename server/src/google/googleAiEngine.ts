@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ModelTier, ThinkingBudget } from '../db/database.js';
+import { readBrainProviderConfig } from '../tools/handlers/comfyui/geminiMedia.js';
 import {
   InferenceError,
   type InferenceErrorCode,
@@ -90,7 +91,7 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     shortLabel: 'Neon',
     subtitle: 'High-Efficiency Frontier Coding & Reasoning (1M • low..xhigh)',
     apiModel: 'gemini-4-neon',
-    fallbackApiModels: ['gemini-4-neon-preview', 'gemini-4-argon', 'gemini-2.5-pro'],
+    fallbackApiModels: ['gemini-4-neon-preview', 'gemini-4-argon', 'gemini-4-hydrogen'],
     role: 'planner',
   },
   'gemini-4-hydrogen': {
@@ -99,7 +100,7 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     shortLabel: 'Hydrogen',
     subtitle: 'Fast Execution & Tool Coding Model',
     apiModel: 'gemini-4-hydrogen',
-    fallbackApiModels: ['gemini-4-hydrogen-preview', 'gemini-2.5-flash'],
+    fallbackApiModels: ['gemini-4-hydrogen-preview', 'gemini-3.8-flash'],
     role: 'execution',
   },
   'gemini-4-carbon': {
@@ -108,7 +109,7 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     shortLabel: 'Carbon',
     subtitle: 'Deepest Frontier Reasoning & Architecture Planner',
     apiModel: 'gemini-4-carbon',
-    fallbackApiModels: ['gemini-4-carbon-preview', 'gemini-2.5-pro'],
+    fallbackApiModels: ['gemini-4-carbon-preview', 'gemini-4-neon', 'gemini-4-argon'],
     role: 'planner',
   },
   'gemini-4-argon': {
@@ -117,7 +118,7 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     shortLabel: 'Argon',
     subtitle: 'Balanced Frontier Planning & Reasoning',
     apiModel: 'gemini-4-argon',
-    fallbackApiModels: ['gemini-4-argon-preview', 'gemini-2.5-pro'],
+    fallbackApiModels: ['gemini-4-argon-preview', 'gemini-4-neon', 'gemini-4-hydrogen'],
     role: 'planner',
   },
   'gemini-3.8-flash': {
@@ -126,7 +127,7 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     shortLabel: 'Flash 3.8',
     subtitle: 'Lightweight Fast Multimodal Flash',
     apiModel: 'gemini-3.8-flash',
-    fallbackApiModels: ['gemini-3.8-flash-preview', 'gemini-2.5-flash'],
+    fallbackApiModels: ['gemini-3.8-flash-preview', 'gemini-4-hydrogen'],
     role: 'fast',
   },
 };
@@ -2004,4 +2005,261 @@ export class GoogleAiEngine {
       })
     );
   }
+}
+
+function extractInteractionsTextAndSources(data: any): {
+  text: string;
+  sources: Array<{ title?: string; url?: string }>;
+} {
+  let text = '';
+  const sources: Array<{ title?: string; url?: string }> = [];
+  const seenUrls = new Set<string>();
+
+  const pushSource = (title?: unknown, url?: unknown) => {
+    const cleanUrl = typeof url === 'string' ? url.trim() : '';
+    if (!cleanUrl || seenUrls.has(cleanUrl)) return;
+    seenUrls.add(cleanUrl);
+    sources.push({
+      ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
+      url: cleanUrl,
+    });
+  };
+
+  if (typeof data?.output_text === 'string' && data.output_text.trim()) {
+    text = data.output_text.trim();
+  }
+
+  const collectContentArray = (items: any[]) => {
+    const parts: string[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
+        parts.push(item.text.trim());
+      } else if (typeof item.text === 'string' && item.text.trim() && item.type !== 'thought') {
+        parts.push(item.text.trim());
+      }
+      if (Array.isArray(item.annotations)) {
+        for (const ann of item.annotations) {
+          pushSource(ann?.title, ann?.url || ann?.uri || ann?.source?.url);
+        }
+      }
+      if (item.type === 'google_search_result' || item.type === 'url_context_result') {
+        if (Array.isArray(item.results)) {
+          for (const r of item.results) {
+            pushSource(r?.title, r?.url || r?.uri);
+          }
+        }
+      }
+    }
+    if (!text && parts.length > 0) {
+      text = parts.join('\n').trim();
+    }
+  };
+
+  if (Array.isArray(data?.outputs)) {
+    collectContentArray(data.outputs);
+  }
+  if (Array.isArray(data?.steps)) {
+    for (const step of data.steps) {
+      if (Array.isArray(step?.content)) {
+        collectContentArray(step.content);
+      }
+    }
+  }
+  if (Array.isArray(data?.grounding_metadata?.grounding_chunks)) {
+    for (const ch of data.grounding_metadata.grounding_chunks) {
+      pushSource(ch?.web?.title, ch?.web?.uri || ch?.web?.url);
+    }
+  }
+
+  return { text, sources };
+}
+
+/**
+ * Runs a Google Interactions API web + URL grounded search using modern Gemini 4 / 3.8 models.
+ */
+export async function runGoogleGroundedSearch(
+  query: string,
+  opts?: { apiKey?: string; model?: string; urls?: string[]; signal?: AbortSignal }
+): Promise<{ text: string; modelUsed: string; sources: Array<{ title?: string; url?: string }> }> {
+  const apiKey =
+    (opts?.apiKey || readBrainProviderConfig().googleApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new InferenceError('Google API key is not configured. Add it in Settings → Models & AI.', {
+      code: 'AUTH_MISSING',
+      retryable: false,
+      provider: 'google_ai_studio',
+    });
+  }
+
+  const candidateModels = opts?.model
+    ? [opts.model]
+    : ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+
+  const fullQuery =
+    opts?.urls && opts.urls.length > 0
+      ? `${query}\n\nReference URLs:\n${opts.urls.join('\n')}`
+      : query;
+
+  let lastErr: any = null;
+  for (const model of candidateModels) {
+    try {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'Content-Type': 'application/json',
+          'Api-Revision': '2026-05-20',
+        },
+        body: JSON.stringify({
+          model,
+          input: fullQuery,
+          tools: [{ type: 'google_search' }, { type: 'url_context' }],
+        }),
+        signal: opts?.signal || AbortSignal.timeout(45_000),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        if (response.status === 401 || response.status === 403) {
+          throw new InferenceError(`Google AI Studio auth failed (HTTP ${response.status})`, {
+            code: 'AUTH_MISSING',
+            status: response.status,
+            retryable: false,
+            provider: 'google_ai_studio',
+          });
+        }
+        if (response.status === 404 || (response.status === 400 && /model|unsupported|unknown|not found/i.test(errBody))) {
+          lastErr = new Error(`Model ${model} rejected (${response.status}): ${errBody.slice(0, 200)}`);
+          continue;
+        }
+        throw new Error(`Google Grounded Search HTTP ${response.status}: ${errBody.slice(0, 240)}`);
+      }
+
+      const data = await response.json();
+      const extracted = extractInteractionsTextAndSources(data);
+      return {
+        text: extracted.text,
+        modelUsed: model,
+        sources: extracted.sources,
+      };
+    } catch (err: any) {
+      if (err instanceof InferenceError && err.code === 'AUTH_MISSING') throw err;
+      lastErr = err;
+    }
+  }
+
+  throw lastErr || new Error('Google grounded search failed across all candidate models');
+}
+
+/**
+ * Transcribes base64 audio using Google's dedicated `gemini-3.5-transcribe` model
+ * via the Interactions API, falling back to `gemini-4-hydrogen` / `gemini-3.8-flash` if unsupported.
+ */
+export async function transcribeAudioWithGoogle(params: {
+  audioBase64: string;
+  mimeType: string;
+  apiKey?: string;
+  model?: string;
+  mode?: 'smart' | 'verbatim';
+  sourceText?: string;
+  signal?: AbortSignal;
+}): Promise<{ text: string; modelUsed: string }> {
+  const apiKey =
+    (params.apiKey || readBrainProviderConfig().googleApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new InferenceError('Google API key is not configured. Add it in Settings → Models & AI.', {
+      code: 'AUTH_MISSING',
+      retryable: false,
+      provider: 'google_ai_studio',
+    });
+  }
+
+  const primaryModel = params.model || 'gemini-3.5-transcribe';
+  const candidates = [primaryModel, 'gemini-4-hydrogen', 'gemini-3.8-flash'].filter(
+    (v, idx, arr) => arr.indexOf(v) === idx
+  );
+
+  let lastErr: any = null;
+  for (const model of candidates) {
+    const isDedicatedTranscribe = model.includes('transcribe');
+    const sourceTextTrimmed = params.sourceText?.trim();
+    const bodyPayload: Record<string, any> = isDedicatedTranscribe
+      ? {
+          model,
+          input: [
+            {
+              type: 'audio',
+              data: params.audioBase64,
+              mime_type: params.mimeType || 'audio/webm',
+            },
+          ],
+          generation_config: {
+            transcription_config: {
+              mode:
+                sourceTextTrimmed && params.mode !== 'verbatim'
+                  ? { type: 'smart', source_text: sourceTextTrimmed }
+                  : params.mode || 'smart',
+            },
+          },
+        }
+      : {
+          model,
+          input: [
+            {
+              type: 'audio',
+              data: params.audioBase64,
+              mime_type: params.mimeType || 'audio/webm',
+            },
+            {
+              type: 'text',
+              text: sourceTextTrimmed
+                ? `Apply any spoken editing commands from this audio to the text below, or transcribe verbatim if none. Return only the resulting text.\n\n${sourceTextTrimmed}`
+                : 'Transcribe this audio accurately. Return only the transcribed text with no commentary.',
+            },
+          ],
+        };
+
+    try {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'Content-Type': 'application/json',
+          'Api-Revision': '2026-05-20',
+        },
+        body: JSON.stringify(bodyPayload),
+        signal: params.signal || AbortSignal.timeout(45_000),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        if (response.status === 401 || response.status === 403) {
+          throw new InferenceError(`Google AI Studio auth failed (HTTP ${response.status})`, {
+            code: 'AUTH_MISSING',
+            status: response.status,
+            retryable: false,
+            provider: 'google_ai_studio',
+          });
+        }
+        if (response.status === 404 || response.status === 400) {
+          lastErr = new Error(`Model ${model} rejected (${response.status}): ${errBody.slice(0, 200)}`);
+          continue;
+        }
+        throw new Error(`Google Transcribe HTTP ${response.status}: ${errBody.slice(0, 240)}`);
+      }
+
+      const data = await response.json();
+      const extracted = extractInteractionsTextAndSources(data);
+      return {
+        text: extracted.text,
+        modelUsed: model,
+      };
+    } catch (err: any) {
+      if (err instanceof InferenceError && err.code === 'AUTH_MISSING') throw err;
+      lastErr = err;
+    }
+  }
+
+  throw lastErr || new Error('Google transcription failed across all candidate models');
 }

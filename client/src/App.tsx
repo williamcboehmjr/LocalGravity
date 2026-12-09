@@ -59,6 +59,9 @@ const SettingsModal = React.lazy(() =>
 const AutomationsModal = React.lazy(() =>
   import('./components/left-rail/AutomationsModal').then((m) => ({ default: m.AutomationsModal }))
 );
+const GoLiveOverlay = React.lazy(() =>
+  import('./components/live/GoLiveOverlay').then((m) => ({ default: m.GoLiveOverlay }))
+);
 const WorkbenchEditor = React.lazy(() =>
   import('./components/right-canvas/WorkbenchEditor').then((m) => ({ default: m.WorkbenchEditor }))
 );
@@ -86,6 +89,7 @@ export const App: React.FC = () => {
     lastTurnWasAborted,
     setLastTurnWasAborted,
     syncGenerating,
+    swarmState,
     setSwarmState,
     subagentTasks,
     backgroundTasks,
@@ -162,6 +166,7 @@ export const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isRemoteOpen, setIsRemoteOpen] = useState(false);
   const [isAutomationsOpen, setIsAutomationsOpen] = useState(false);
+  const [isGoLiveOpen, setIsGoLiveOpen] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
@@ -1053,14 +1058,19 @@ export const App: React.FC = () => {
           >
             <ChatFeed onQuickSend={handleQuickSend} />
             <div className="shrink-0 max-w-3xl w-full mx-auto px-4 pb-4 pt-1 z-10">
-              {/* Collapsible / Expandable Running Tasks & Subagents Bar (Antigravity-style) */}
+              {/* Collapsible / Expandable Running Tasks, Swarm & Subagents Bar */}
               {(() => {
                 const runningSubagents = subagentTasks.filter(
                   (s) => (!s.thread_id || s.thread_id === sessionId) && s.status === 'running'
                 );
                 const runningBgTasks = backgroundTasks.filter((t) => t.status === 'running');
+                const swarmMembers = swarmState?.members || [];
+                const workingSwarmMembers = swarmMembers.filter((m) => m.state === 'working');
                 const hasActivityItems =
-                  totalTasks > 0 || runningSubagents.length > 0 || runningBgTasks.length > 0;
+                  totalTasks > 0 ||
+                  runningSubagents.length > 0 ||
+                  runningBgTasks.length > 0 ||
+                  swarmMembers.length > 0;
                 if (!hasActivityItems) {
                   void isTurnActive;
                   void activeStatusLabel;
@@ -1068,9 +1078,19 @@ export const App: React.FC = () => {
                   return null;
                 }
 
+                const anyActivelyRunning =
+                  workingSwarmMembers.length > 0 ||
+                  runningSubagents.length > 0 ||
+                  runningBgTasks.length > 0 ||
+                  isTurnActive;
+
                 const summaryParts: string[] = [];
-                if (totalTasks > 0) {
-                  summaryParts.push(`${totalTasks} task${totalTasks === 1 ? '' : 's'} (${completedTasks} completed)`);
+                if (swarmMembers.length > 0) {
+                  summaryParts.push(
+                    workingSwarmMembers.length > 0
+                      ? `Swarm: ${workingSwarmMembers.length} working (${workingSwarmMembers.map((m) => m.name).join(', ')})`
+                      : `Swarm: ${swarmMembers.length} member${swarmMembers.length === 1 ? '' : 's'}`
+                  );
                 }
                 if (runningSubagents.length > 0) {
                   summaryParts.push(
@@ -1081,6 +1101,9 @@ export const App: React.FC = () => {
                   summaryParts.push(
                     `${runningBgTasks.length} background task${runningBgTasks.length === 1 ? '' : 's'}`
                   );
+                }
+                if (totalTasks > 0) {
+                  summaryParts.push(`${totalTasks} task${totalTasks === 1 ? '' : 's'} (${completedTasks} completed)`);
                 }
 
                 return (
@@ -1096,6 +1119,9 @@ export const App: React.FC = () => {
                         ) : (
                           <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[#9AA0A6]" />
                         )}
+                        {anyActivelyRunning && (
+                          <span className="w-2 h-2 rounded-full bg-[#8AB4F8] animate-pulse shrink-0" />
+                        )}
                         <span className="truncate font-medium text-[#E8EAED]">
                           {summaryParts.join(' • ')}
                         </span>
@@ -1106,7 +1132,61 @@ export const App: React.FC = () => {
                     </button>
 
                     {isActivityBarExpanded && (
-                      <div className="border-t border-[#242529] px-2 py-1.5 space-y-1 max-h-40 overflow-y-auto">
+                      <div className="border-t border-[#242529] px-2 py-1.5 space-y-1 max-h-52 overflow-y-auto">
+                        {swarmState && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('swarm');
+                              if (window.innerWidth < 768) {
+                                setMobileTab('workbench');
+                              } else {
+                                setShowRightDrawer(true);
+                              }
+                            }}
+                            className="w-full flex items-center justify-between px-2 py-1 rounded-lg text-xs text-[#8AB4F8] hover:bg-[#222327] transition-colors cursor-pointer font-medium"
+                          >
+                            <span className="truncate">
+                              Swarm Board{swarmState.title ? `: ${swarmState.title}` : ''} ({swarmState.messages.length} msgs)
+                            </span>
+                            <ChevronRight className="w-3 h-3 shrink-0" />
+                          </button>
+                        )}
+
+                        {swarmMembers.map((m) => (
+                          <button
+                            key={m.id || m.name}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('subagents');
+                              if (window.innerWidth < 768) {
+                                setMobileTab('workbench');
+                              } else {
+                                setShowRightDrawer(true);
+                              }
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-xs text-[#E8EAED] hover:bg-[#222327] transition-colors cursor-pointer text-left"
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  m.state === 'working'
+                                    ? 'bg-[#8AB4F8] animate-pulse'
+                                    : m.state === 'waiting'
+                                      ? 'bg-emerald-400'
+                                      : 'bg-amber-400'
+                                }`}
+                              />
+                              <span className="font-mono truncate">{m.name}</span>
+                              {m.brief && (
+                                <span className="text-[11px] text-[#7E828A] truncate">{m.brief}</span>
+                              )}
+                            </div>
+                            <span className="text-[10.5px] font-mono text-[#9AA0A6] shrink-0">
+                              {m.state}
+                            </span>
+                          </button>
+                        ))}
                         {totalTasks > 0 && (
                           <button
                             type="button"
@@ -1196,6 +1276,7 @@ export const App: React.FC = () => {
                 onQueue={handleQueuePrompt}
                 onClearContext={handleClearContext}
                 onInterruptAndSend={handleInterruptAndSend}
+                onOpenGoLive={() => setIsGoLiveOpen(true)}
               />
             </div>
           </div>
@@ -1343,6 +1424,20 @@ export const App: React.FC = () => {
             isOpen={isAutomationsOpen}
             onClose={() => setIsAutomationsOpen(false)}
             onRunAutomationNow={(prompt, tier) => handleSendPrompt(prompt, undefined, tier)}
+          />
+        </Suspense>
+      )}
+      {isGoLiveOpen && (
+        <Suspense fallback={null}>
+          <GoLiveOverlay
+            isOpen={isGoLiveOpen}
+            onClose={() => setIsGoLiveOpen(false)}
+            apiBaseUrl={apiBaseUrl}
+            threadId={sessionId}
+            projectId={activeProjectId}
+            projectName={projects.find((p) => p.id === activeProjectId)?.name}
+            onSyncedMessages={(msgs) => hydrateMessagesFromServer(msgs)}
+            onHandoffToChat={(prompt) => handleSendPrompt(prompt)}
           />
         </Suspense>
       )}

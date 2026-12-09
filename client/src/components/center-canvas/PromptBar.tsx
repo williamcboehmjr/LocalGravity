@@ -32,6 +32,8 @@ import {
   Activity,
   Mic,
   MicOff,
+  AudioLines,
+  Loader2,
 } from 'lucide-react';
 import {
   useSessionStore,
@@ -61,6 +63,7 @@ interface PromptBarProps {
   onQueue?: (text: string, images?: string[], attachments?: FileAttachmentItem[]) => void;
   onInterruptAndSend?: (item: QueuedMessage) => void;
   onClearContext?: () => void;
+  onOpenGoLive?: () => void;
 }
 
 const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
@@ -93,7 +96,8 @@ function shortComfyWorkflowLabel(wf: string): string {
   if (lower.includes('minimax h3.json') || lower === 'h3 video') return 'MiniMax H3 Video';
   if (lower.includes('h3')) return 'MiniMax H3 Image';
   if (lower.includes('qwen')) return 'Qwen Image Edit';
-  if (lower === 'gemini_image') return 'Nano Banana';
+  if (lower === 'gemini_image') return 'Nano Banana 3';
+  if (lower === 'gemini_video') return 'Omni 1.2 Video';
   return (wf || 'ComfyUI').replace(/\.json$/i, '');
 }
 
@@ -260,6 +264,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   onQueue,
   onInterruptAndSend,
   onClearContext,
+  onOpenGoLive,
 }) => {
   const {
     selectedTier,
@@ -322,6 +327,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showTelemetryPopover, setShowTelemetryPopover] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [sttNotice, setSttNotice] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -711,21 +718,18 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     } catch {}
   };
 
-  const handleSelectComfyOllamaVision = (modelName: string) => {
-    setShowModelMenu(false);
-    void updateComfyConfigRemote({
-      studioMode: true,
-      companionBrain: 'ollama_vision',
-      ollamaModel: modelName,
-    });
-  };
-
   const handleSelectComfyWorkflow = (workflowFile: string) => {
     setShowModelMenu(false);
-    void updateComfyConfigRemote({
+    const isCloudMedia = workflowFile === 'gemini_image' || workflowFile === 'gemini_video';
+    const patch: Partial<typeof comfyConfig> = {
       studioMode: true,
       defaultWorkflow: workflowFile,
-    });
+    };
+    if (!isCloudMedia && comfyConfig.companionBrain === 'strata') {
+      patch.companionBrain = 'ollama_vision';
+      patch.ollamaModel = activeComfyOllamaModel;
+    }
+    void updateComfyConfigRemote(patch);
   };
 
   const unifiedComfyWorkflowOptions = (() => {
@@ -745,10 +749,13 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       }));
     }
     return [
-      { file: 'Moss Image.json', label: 'MOSS Image (Default)', hint: 'Balanced (25 steps)' },
-      { file: 'z-image.json', label: 'Z-Image Turbo', hint: 'Ultra-Fast (9 steps)' },
-      { file: 'Famegrid Krea 2 Spice V2 - Simplified.json', label: 'Krea 2 Spice Turbo', hint: 'Very Fast (8 steps)' },
+      { file: 'Moss Image.json', label: 'MOSS Image (Default)', hint: '25 steps • Co-resident w/ qwen3.5:4b' },
+      { file: 'z-image.json', label: 'Z-Image Turbo (Draft Speed)', hint: '9 steps • Co-resident rapid drafts' },
+      { file: 'Qwen 2.1 Image Edit.json', label: 'Qwen 2.1 Image Edit', hint: '25 steps • Direct Photo Edit' },
+      { file: 'Famegrid Krea 2 Spice V2 - Simplified.json', label: 'Krea 2 Spice Turbo', hint: '8 steps • Auto-frees VRAM' },
       { file: 'H3 Image Easy Workflow.json', label: 'MiniMax H3 Image', hint: 'Heavy quality workflow' },
+      { file: 'gemini_image', label: 'Nano Banana 3 (Gemini Image)', hint: 'Cloud • Image Gen, Edit & Search' },
+      { file: 'gemini_video', label: 'Gemini Omni 1.2 Flash (Video)', hint: 'Cloud • Text/Image to Video' },
     ];
   })();
 
@@ -758,32 +765,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       comfyCapabilities?.resolvedEffectiveBrain === 'ollama_vision');
   const activeComfyOllamaModel =
     comfyConfig.ollamaModel || comfyCapabilities?.resolvedOllamaModel || 'qwen3.5:4b';
-  const quickOllamaVisionModels = (() => {
-    const installedVision = (comfyCapabilities?.ollamaModels || []).filter(
-      (m) => m.installed && m.isVision
-    );
-    if (installedVision.length > 0) {
-      return installedVision.slice(0, 4);
-    }
-    return [
-      {
-        name: 'qwen3.5:4b',
-        sizeGb: 3.2,
-        isVision: true,
-        supportsTools: true,
-        hint: 'Fastest Vision + Tools (<1s swap)',
-        installed: true,
-      },
-      {
-        name: 'qwen3-vl:8b',
-        sizeGb: 5.8,
-        isVision: true,
-        supportsTools: true,
-        hint: 'Richer Vision + spatial reasoning',
-        installed: true,
-      },
-    ];
-  })();
 
   const mentionCandidates = [
     { type: 'skill' as const, label: 'git-diff' },
@@ -817,58 +798,16 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
   const hasContent = Boolean(input.trim() || images.length > 0 || attachments.length > 0);
 
-  const toggleDictation = async () => {
-    if (isDictating) {
-      setIsDictating(false);
-      try {
-        speechRecRef.current?.stop?.();
-      } catch {}
-      try {
-        if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-          mediaRecRef.current.stop();
-        }
-      } catch {}
-      return;
-    }
-
-    const customSttUrl =
-      typeof window !== 'undefined' ? window.localStorage.getItem('localgravity_stt_url') : null;
-    if (customSttUrl && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const rec = new MediaRecorder(stream);
-        const chunks: BlobPart[] = [];
-        rec.ondataavailable = (ev) => {
-          if (ev.data.size > 0) chunks.push(ev.data);
-        };
-        rec.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          setIsDictating(false);
-          try {
-            const blob = new Blob(chunks, { type: 'audio/webm' });
-            const fd = new FormData();
-            fd.append('file', blob, 'dictation.webm');
-            fd.append('model', 'parakeet');
-            const res = await fetch(customSttUrl, { method: 'POST', body: fd });
-            if (res.ok) {
-              const data = await res.json();
-              const txt = String(data?.text || '').trim();
-              if (txt) setInput((prev) => (prev ? `${prev} ${txt}` : txt));
-            }
-          } catch {}
-        };
-        mediaRecRef.current = rec;
-        rec.start();
-        setIsDictating(true);
-        return;
-      } catch {}
-    }
-
+  const startBrowserSpeechFallback = () => {
     const SpeechRec =
       typeof window !== 'undefined'
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      setSttNotice('Speech recognition unavailable on this device');
+      setTimeout(() => setSttNotice(null), 3000);
+      return;
+    }
 
     try {
       const rec = new SpeechRec();
@@ -895,6 +834,122 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     } catch {
       setIsDictating(false);
     }
+  };
+
+  const toggleDictation = async () => {
+    if (isTranscribing) return;
+    if (isDictating) {
+      setIsDictating(false);
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {}
+      try {
+        if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+          mediaRecRef.current.stop();
+        }
+      } catch {}
+      return;
+    }
+
+    const sttProvider =
+      (typeof window !== 'undefined'
+        ? window.localStorage.getItem('lg_stt_provider')
+        : null) || 'auto';
+    const whisperUrl =
+      (typeof window !== 'undefined'
+        ? window.localStorage.getItem('lg_whisper_url') ||
+          window.localStorage.getItem('localgravity_stt_url')
+        : null) || 'http://127.0.0.1:8178';
+    const whisperModel =
+      (typeof window !== 'undefined'
+        ? window.localStorage.getItem('lg_whisper_model')
+        : null) || 'whisper-1';
+
+    if (
+      sttProvider !== 'browser' &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.getUserMedia &&
+      typeof MediaRecorder !== 'undefined'
+    ) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : '';
+        const rec = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+        const chunks: BlobPart[] = [];
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        rec.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          setIsDictating(false);
+          if (chunks.length === 0) return;
+
+          setIsTranscribing(true);
+          try {
+            const mimeType = rec.mimeType || 'audio/webm';
+            const blob = new Blob(chunks, { type: mimeType });
+            const buf = await blob.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let binary = '';
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+              binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length)));
+            }
+            const audioBase64 = btoa(binary);
+
+            const res = await fetch(`${apiBaseUrl}/api/audio/transcribe`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64,
+                mimeType,
+                provider: sttProvider,
+                whisperUrl,
+                whisperModel,
+                sourceText: input.trim() || undefined,
+                mode: 'smart',
+              }),
+            });
+
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.ok && typeof data.text === 'string') {
+                const txt = data.text.trim();
+                if (txt) {
+                  setInput((prev) =>
+                    data.mode === 'voice_edit' ? txt : prev ? `${prev.trimEnd()} ${txt}` : txt
+                  );
+                }
+                return;
+              }
+              if (data?.fallbackToBrowser) {
+                setSttNotice(data.error || 'Server STT unavailable — try Browser Speech in Settings');
+                setTimeout(() => setSttNotice(null), 3500);
+              }
+            }
+          } catch {
+            setSttNotice('Transcription request failed');
+            setTimeout(() => setSttNotice(null), 3000);
+          } finally {
+            setIsTranscribing(false);
+          }
+        };
+        mediaRecRef.current = rec;
+        rec.start();
+        setIsDictating(true);
+        return;
+      } catch {
+        // Fall through to browser speech if MediaRecorder fails
+      }
+    }
+
+    startBrowserSpeechFallback();
   };
 
   return (
@@ -1148,21 +1203,17 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             >
               {comfySwitchingStatus ? (
                 <RefreshCw className="w-3 h-3 text-violet-300 animate-spin shrink-0" />
-              ) : isComfyOllamaMode ? (
-                <Eye className="w-3 h-3 text-violet-300 shrink-0" />
               ) : (
                 comfyConfig.studioMode && <Palette className="w-3 h-3 text-fuchsia-300 shrink-0" />
               )}
               <span className="truncate max-w-[130px] sm:max-w-[200px]">
                 {comfySwitchingStatus
                   ? comfySwitchingStatus
-                  : isComfyOllamaMode
-                    ? `Comfy • ${activeComfyOllamaModel}`
-                    : comfyConfig.studioMode
-                      ? `Comfy • ${shortComfyWorkflowLabel(comfyConfig.defaultWorkflow)}`
-                      : brainProvider === 'google_ai_studio'
-                        ? getGoogleModelOption(selectedGoogleModel).name
-                        : TIER_LABELS[selectedTier].name}
+                  : comfyConfig.studioMode
+                    ? shortComfyWorkflowLabel(comfyConfig.defaultWorkflow)
+                    : brainProvider === 'google_ai_studio'
+                      ? getGoogleModelOption(selectedGoogleModel).name
+                      : TIER_LABELS[selectedTier].name}
               </span>
               <ChevronDown className="w-3 h-3 text-[#9AA0A6]" />
             </button>
@@ -1181,6 +1232,9 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
             {showModelMenu && (
               <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:left-0 sm:mb-1.5 sm:w-80 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 max-h-[70vh] overflow-y-auto">
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                  Chat & Coding
+                </div>
                 {brainProvider === 'google_ai_studio' ? (
                   GOOGLE_MODEL_OPTIONS.map((opt) => {
                     const isActive = !comfyConfig.studioMode && selectedGoogleModel === opt.id;
@@ -1231,12 +1285,12 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-fuchsia-300/90 flex items-center justify-between">
                   <span className="inline-flex items-center gap-1">
                     <Palette className="w-3 h-3 text-fuchsia-400" />
-                    <span>ComfyUI Image / Video</span>
+                    <span>Creative Studio (Image & Video)</span>
                   </span>
-                  <span className="font-mono text-[9px] text-[#7E828A]">Settings for Brain</span>
+                  <span className="font-mono text-[9px] text-[#7E828A]">{activeComfyOllamaModel}</span>
                 </div>
                 {unifiedComfyWorkflowOptions.map((wf) => {
-                  const isActive = comfyConfig.studioMode && !isComfyOllamaMode && comfyConfig.defaultWorkflow === wf.file;
+                  const isActive = comfyConfig.studioMode && comfyConfig.defaultWorkflow === wf.file;
                   return (
                     <button
                       key={wf.file}
@@ -1253,41 +1307,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                         <div className="text-[10px] text-fuchsia-300/80 font-mono truncate">{wf.hint}</div>
                       </div>
                       {isActive && <Check className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />}
-                    </button>
-                  );
-                })}
-
-                <div className="my-1 border-t border-[#2E2E32]" />
-                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300/90 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1">
-                    <Eye className="w-3 h-3 text-violet-400" />
-                    <span>ComfyUI Direct • Ollama Vision</span>
-                  </span>
-                  <span className="font-mono text-[9px] text-[#7E828A]">Fast Swap</span>
-                </div>
-                {quickOllamaVisionModels.map((om) => {
-                  const isActive = isComfyOllamaMode && activeComfyOllamaModel === om.name;
-                  return (
-                    <button
-                      key={om.name}
-                      type="button"
-                      onClick={() => handleSelectComfyOllamaVision(om.name)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
-                        isActive
-                          ? 'bg-violet-950/60 text-violet-100 border border-violet-500/30'
-                          : 'text-[#9A9A9E] hover:bg-[#242428] hover:text-[#E3E3E3]'
-                      }`}
-                    >
-                      <div className="min-w-0 pr-2">
-                        <div className="font-medium truncate">
-                          {om.name}{' '}
-                          <span className="text-[10px] font-mono text-[#7E828A]">({om.sizeGb} GB)</span>
-                        </div>
-                        <div className="text-[10px] text-violet-300/90 font-mono truncate">
-                          {om.hint || 'Vision + ComfyUI Tools'} • Unload/Reload GPU
-                        </div>
-                      </div>
-                      {isActive && <Check className="w-3.5 h-3.5 text-violet-400 shrink-0" />}
                     </button>
                   );
                 })}
@@ -1475,17 +1494,50 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             )}
           </button>
 
+          {sttNotice && (
+            <span className="hidden md:inline-block text-[10.5px] text-amber-300/90 max-w-[160px] truncate">
+              {sttNotice}
+            </span>
+          )}
+
+          {onOpenGoLive && (
+            <button
+              type="button"
+              onClick={onOpenGoLive}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11.5px] font-medium transition-colors cursor-pointer shrink-0"
+              title="Go Live — Full-App Voice /grill-me Brainstorm & Gemini Live"
+            >
+              <AudioLines className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Live</span>
+            </button>
+          )}
+
           <button
             type="button"
+            disabled={isTranscribing}
             onClick={() => void toggleDictation()}
-            className={`hidden sm:inline-flex p-1.5 rounded-md transition-colors ${
+            className={`inline-flex p-1.5 rounded-md transition-colors cursor-pointer ${
               isDictating
                 ? 'bg-rose-500/20 text-rose-400 animate-pulse'
-                : 'text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#28282C]'
+                : isTranscribing
+                  ? 'bg-[#8AB4F8]/15 text-[#8AB4F8]'
+                  : 'text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#28282C]'
             }`}
-            title={isDictating ? 'Stop Voice Dictation' : 'Voice Dictation (Browser Speech or Local Whisper/Parakeet URL)'}
+            title={
+              isTranscribing
+                ? 'Transcribing audio (Gemini 3.5 Transcribe / Whisper)...'
+                : isDictating
+                  ? 'Stop Recording & Transcribe'
+                  : 'Talk to Text (Gemini 3.5 Transcribe / Whisper / Browser)'
+            }
           >
-            {isDictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            {isTranscribing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : isDictating ? (
+              <MicOff className="w-3.5 h-3.5" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
           </button>
 
           <button

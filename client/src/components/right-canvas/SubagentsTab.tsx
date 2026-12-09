@@ -11,8 +11,11 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Network,
+  MessageSquare,
 } from 'lucide-react';
 import { useSessionStore } from '../../store/useSessionStore';
+import { useArtifactStore } from '../../store/useArtifactStore';
 
 interface BgTask {
   taskId: string;
@@ -43,12 +46,15 @@ export const SubagentsTab: React.FC = () => {
   const setSelectedSubagentId = useSessionStore((s) => s.setSelectedSubagentId);
   const storeBgTasks = useSessionStore((s) => s.backgroundTasks) as BgTask[];
   const setBackgroundTasks = useSessionStore((s) => s.setBackgroundTasks);
+  const swarmState = useSessionStore((s) => s.swarmState);
+  const setActiveTab = useArtifactStore((s) => s.setActiveTab);
 
   const subagentTasks = allSubagentTasks.filter(
     (s) => !s.thread_id || s.thread_id === sessionId
   );
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [subagentConvos, setSubagentConvos] = useState<Record<string, SubagentMessage[]>>({});
   const [loadingConvoId, setLoadingConvoId] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -106,6 +112,18 @@ export const SubagentsTab: React.FC = () => {
   }, [loadTasks]);
 
   const bgTasks: BgTask[] = storeBgTasks || [];
+  const hasRunningBg = bgTasks.some((t) => t.status === 'running');
+
+  useEffect(() => {
+    if (!hasRunningBg) return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [hasRunningBg]);
+
+  const formatBgElapsed = (startedAt: number) => {
+    const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+    return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+  };
 
   const toggleExpand = (id: string) =>
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -152,6 +170,122 @@ export const SubagentsTab: React.FC = () => {
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* Active Swarm Roster & Live Board Feed */}
+        {swarmState && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8E8E93] min-w-0">
+                <Network className="w-3 h-3 text-[#8AB4F8] shrink-0" />
+                <span className="truncate">
+                  Swarm: {swarmState.title || 'Active'} ({swarmState.members.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('swarm')}
+                className="text-[11px] text-[#8AB4F8] hover:underline shrink-0 cursor-pointer"
+              >
+                Full Board →
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {swarmState.members.map((m) => {
+                const key = `swarm:${m.name}`;
+                const open = Boolean(expandedIds[key]);
+                const memberPosts = swarmState.messages
+                  .filter(
+                    (msg) =>
+                      msg.agent === m.name ||
+                      (msg.text || '').toLowerCase().includes(`@${m.name.toLowerCase()}`)
+                  )
+                  .slice(-6);
+                return (
+                  <div
+                    key={m.id || m.name}
+                    className="rounded-lg bg-[#17181B] border border-[#25262B] overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(key)}
+                      className="w-full flex items-center justify-between gap-2 p-2 text-left hover:bg-[#1E1F24] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {m.state === 'working' ? (
+                          <Loader2 className="w-3.5 h-3.5 text-[#8AB4F8] animate-spin shrink-0" />
+                        ) : m.state === 'waiting' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        )}
+                        <span className="font-mono font-medium text-[#E8EAED] truncate">
+                          {m.name}
+                        </span>
+                        <span className="text-[10px] font-mono text-[#70757A] shrink-0">
+                          {m.state}
+                        </span>
+                      </div>
+                      {open ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-[#6E6E73] shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-[#6E6E73] shrink-0" />
+                      )}
+                    </button>
+
+                    {m.brief && (
+                      <div className="px-2.5 pb-1.5 text-[11px] text-[#9AA0A6] truncate">
+                        {m.brief}
+                      </div>
+                    )}
+
+                    {open && (
+                      <div className="border-t border-[#222328] bg-[#101113] p-2 space-y-1.5 max-h-56 overflow-y-auto">
+                        {memberPosts.length === 0 ? (
+                          <div className="text-[11px] text-[#6E6E73]">
+                            No board posts for @{m.name} yet.
+                          </div>
+                        ) : (
+                          memberPosts.map((msg) => (
+                            <div
+                              key={msg.seq}
+                              className="rounded bg-[#17191E] border border-[#242730] px-2 py-1 text-[11px]"
+                            >
+                              <div className="flex items-center justify-between text-[9.5px] font-mono text-[#70757A] mb-0.5">
+                                <span>
+                                  #{msg.seq} • {msg.agent}
+                                </span>
+                                <span>{msg.channel || 'main'}</span>
+                              </div>
+                              <div className="text-[#D2D6DC] whitespace-pre-wrap break-words max-h-24 overflow-y-auto">
+                                {msg.text}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {swarmState.messages.length > 0 && (
+                <div className="rounded-lg bg-[#16171A] border border-[#222328] p-2 space-y-1">
+                  <div className="flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-[#70757A]">
+                    <MessageSquare className="w-3 h-3 text-[#8AB4F8]" />
+                    <span>Latest Board Messages (#{swarmState.head})</span>
+                  </div>
+                  {swarmState.messages.slice(-3).map((msg) => (
+                    <div key={msg.seq} className="text-[11px] text-[#BDC1C6] truncate">
+                      <span className="font-mono text-[#8AB4F8]">{msg.agent}:</span>{' '}
+                      <span>{msg.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Subagents */}
         <section className="space-y-2">
           <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8E8E93] px-1">
@@ -305,7 +439,7 @@ export const SubagentsTab: React.FC = () => {
 
                       <div className="flex items-center gap-1 shrink-0">
                         <span className="px-1.5 py-0.5 rounded bg-[#222327] text-[10px] font-mono text-[#9AA0A6]">
-                          {t.status}
+                          {t.status === 'running' ? `running · ${formatBgElapsed(t.startedAt)}` : t.status}
                         </span>
                         {t.status === 'running' && (
                           <button

@@ -38,6 +38,7 @@ import { allocateRuntimePorts, RuntimePortsConfig, isPortForbidden } from './por
 import { LocalGravityDB, ModelTier, ThinkingBudget } from './db/database.js';
 import { TabbyEngine, TIER_SPECS } from './tabby/tabbyEngine.js';
 import type { BrainProviderId, GoogleModelId } from './google/googleAiEngine.js';
+import { registerGeminiLiveRoutes } from './google/geminiLiveRelay.js';
 import { LlamaMoESidecar } from './tabby/llamaSidecar.js';
 import { McpClientManager } from './mcp/mcpManager.js';
 import { SkillManager } from './skills/skillManager.js';
@@ -1106,6 +1107,8 @@ export async function createDaemonServer(options?: {
     });
     socket.on('close', () => terminalClients.delete(socket));
   });
+
+  registerGeminiLiveRoutes({ app, db, broadcastSync, repoRoot: REPO_ROOT });
 
   const telemetryInterval = setInterval(() => {
     if (syncClients.size === 0) return;

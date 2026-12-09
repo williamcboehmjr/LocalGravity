@@ -967,6 +967,10 @@ const StepTimeline: React.FC<{
   onCollapseReset,
 }) => {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const [liveTickMs, setLiveTickMs] = useState(0);
+  const activeStartRef = useRef<number | null>(isActive ? Date.now() : null);
+  const swarmState = useSessionStore((s) => s.swarmState);
+  const setActiveTab = useArtifactStore((s) => s.setActiveTab);
   const bodyRef = useRef<HTMLDivElement>(null);
   const bodyContentRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
@@ -1020,6 +1024,22 @@ const StepTimeline: React.FC<{
     }
     prevIsActiveRef.current = isActive;
   }, [isActive, onInspectChange, panelId]);
+
+  // Live 1-second timer while Working segment is active
+  useEffect(() => {
+    if (!isActive) {
+      activeStartRef.current = null;
+      setLiveTickMs(0);
+      return;
+    }
+    if (!activeStartRef.current) activeStartRef.current = Date.now();
+    const timer = setInterval(() => {
+      if (activeStartRef.current) {
+        setLiveTickMs(Date.now() - activeStartRef.current);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isActive]);
 
   // Independent ResizeObserver auto-scroll for Working timeline body while expanded & active
   useEffect(() => {
@@ -1081,25 +1101,30 @@ const StepTimeline: React.FC<{
   const runningTool = toolCalls.find((t) => t.status === 'running');
   const latestTool = runningTool || (toolCalls.length > 0 ? toolCalls[toolCalls.length - 1] : undefined);
   const toolsDurationMs = toolCalls.reduce((sum, t) => sum + (t.durationMs || 0), 0);
-  const totalElapsedMs =
+  const workingSwarmMembers = (swarmState?.members || []).filter((m) => m.state === 'working');
+  const baseElapsedMs =
     toolsDurationMs > 0
       ? Math.max(toolsDurationMs, thoughtElapsedMs || 0)
       : thoughtElapsedMs || (toolCalls.length > 0 ? toolCalls.length * 1000 : 0);
+  const totalElapsedMs = isActive ? Math.max(baseElapsedMs, liveTickMs) : baseElapsedMs;
   const elapsedLabel = totalElapsedMs > 0 ? formatDurationCompact(totalElapsedMs) : '';
 
-  const activeHeadline = runningTool
-    ? (() => {
-        const { prefix, target } = formatCompactToolLabel(runningTool);
-        return `${prefix} ${target}`;
-      })()
-    : latestTool
-    ? (() => {
-        const { prefix, target } = formatCompactToolLabel(latestTool);
-        return `${prefix} ${target}`;
-      })()
-    : thoughtStreaming
-    ? 'Thinking'
-    : statusLabel || 'Working';
+  const activeHeadline =
+    workingSwarmMembers.length > 0 && !runningTool
+      ? `Swarm: ${workingSwarmMembers.length} worker${workingSwarmMembers.length === 1 ? '' : 's'} active`
+      : runningTool
+      ? (() => {
+          const { prefix, target } = formatCompactToolLabel(runningTool);
+          return `${prefix} ${target}`;
+        })()
+      : latestTool
+      ? (() => {
+          const { prefix, target } = formatCompactToolLabel(latestTool);
+          return `${prefix} ${target}`;
+        })()
+      : thoughtStreaming
+      ? 'Thinking'
+      : statusLabel || 'Working';
 
   const editedFiles = new Set<string>();
   let totalAdded = 0;
@@ -1129,8 +1154,16 @@ const StepTimeline: React.FC<{
         disabled={steps.length === 0 && !isActive}
         className="inline-flex flex-wrap items-center gap-1.5 py-0.5 text-[13.5px] text-[#8E8E93] hover:text-[#E8EAED] transition-colors cursor-pointer select-none disabled:cursor-default"
       >
-        <span className={isActive ? 'text-[#BDC1C6]' : 'text-[#8E8E93]'}>
-          {headline}
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {isActive && <Loader2 className="w-3.5 h-3.5 text-[#8AB4F8] animate-spin shrink-0" />}
+          <span className={isActive ? 'text-[#BDC1C6] truncate' : 'text-[#8E8E93] truncate'}>
+            {headline}
+          </span>
+          {isActive && elapsedLabel && (
+            <span className="font-mono text-[11.5px] text-[#70757A] shrink-0">
+              · {elapsedLabel}
+            </span>
+          )}
         </span>
         {editedFiles.size > 0 && (
           <span className="inline-flex items-center gap-1.5 text-[12px] text-[#71717A] ml-1">
@@ -1187,8 +1220,33 @@ const StepTimeline: React.FC<{
               );
             })}
             {isActive && (
-              <div className="pt-1.5 text-[13.5px] text-[#8E8E93] animate-pulse select-none">
-                Working
+              <div className="pt-1.5 flex items-center justify-between gap-2 text-[12.5px] text-[#8E8E93] select-none">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 text-[#8AB4F8] animate-spin shrink-0" />
+                  <span className="truncate">
+                    {workingSwarmMembers.length > 0
+                      ? `Swarm active (${workingSwarmMembers.map((m) => m.name).join(', ')})`
+                      : runningTool
+                      ? activeHeadline
+                      : thoughtStreaming
+                      ? 'Thinking…'
+                      : statusLabel || 'Working…'}
+                  </span>
+                  {elapsedLabel && (
+                    <span className="font-mono text-[11px] text-[#5F6368] shrink-0">
+                      {elapsedLabel}
+                    </span>
+                  )}
+                </div>
+                {(swarmState || workingSwarmMembers.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(swarmState ? 'swarm' : 'subagents')}
+                    className="text-[11px] text-[#8AB4F8] hover:underline shrink-0 cursor-pointer"
+                  >
+                    Inspect →
+                  </button>
+                )}
               </div>
             )}
           </div>

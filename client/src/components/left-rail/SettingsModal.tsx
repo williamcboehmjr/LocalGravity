@@ -97,6 +97,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     'Qwen4-35B-A3B-Compact (Strata + PLE-Q8 + MTP + Vision • 131K)'
   );
   const [ramdiskPath, setRamdiskPath] = useState('R:\\models');
+  const [liveModePref, setLiveModePref] = useState<string>(
+    () => localStorage.getItem('lg_live_mode') || 'grill_me'
+  );
+  const [liveModelPref, setLiveModelPref] = useState<string>(
+    () => localStorage.getItem('lg_live_model') || 'gemini-4-live'
+  );
+  const [liveVoicePref, setLiveVoicePref] = useState<string>(
+    () => localStorage.getItem('lg_live_voice') || 'Aoede'
+  );
+  const [sttProviderPref, setSttProviderPref] = useState<string>(
+    () => localStorage.getItem('lg_stt_provider') || 'auto'
+  );
+  const [whisperUrlPref, setWhisperUrlPref] = useState<string>(
+    () => localStorage.getItem('lg_whisper_url') || 'http://127.0.0.1:8178'
+  );
+  const [whisperModelPref, setWhisperModelPref] = useState<string>(
+    () => localStorage.getItem('lg_whisper_model') || 'whisper-1'
+  );
 
   const [currentAppVersion, setCurrentAppVersion] = useState<string>('2.3.34');
   const [updateStatus, setUpdateStatus] = useState<
@@ -824,6 +842,123 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                       >
                         Free ComfyUI VRAM
                       </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="space-y-3">
+                  <div>
+                    <h3 className="text-[13.5px] font-medium text-[#F4F4F5]">Voice, Gemini Live & Transcription</h3>
+                    <p className="text-[12px] text-[#8E8E93] mt-0.5">
+                      Configure full-app Go Live (/grill-me Architect) and Talk-to-Text (Gemini 3.5 Transcribe or Local Whisper).
+                    </p>
+                  </div>
+                  <div className="bg-[#17181C] border border-[#24262B] rounded-xl p-4 space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Go Live Default Mode
+                        </label>
+                        <select
+                          value={liveModePref}
+                          onChange={(e) => {
+                            setLiveModePref(e.target.value);
+                            localStorage.setItem('lg_live_mode', e.target.value);
+                          }}
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          <option value="grill_me">/grill-me (Brainstorm & Refactor)</option>
+                          <option value="general">General Voice Assistant</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Gemini Live Model
+                        </label>
+                        <select
+                          value={liveModelPref}
+                          onChange={(e) => {
+                            setLiveModelPref(e.target.value);
+                            localStorage.setItem('lg_live_model', e.target.value);
+                          }}
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          <option value="gemini-4-live">Gemini 4 Live (Primary)</option>
+                          <option value="gemini-3.8-live">Gemini 3.8 Live</option>
+                          <option value="gemini-3.8-live-extended-thinking">Gemini 3.8 Live Thinking</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Live Voice
+                        </label>
+                        <select
+                          value={liveVoicePref}
+                          onChange={(e) => {
+                            setLiveVoicePref(e.target.value);
+                            localStorage.setItem('lg_live_voice', e.target.value);
+                          }}
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          <option value="Aoede">Aoede</option>
+                          <option value="Puck">Puck</option>
+                          <option value="Charon">Charon</option>
+                          <option value="Kore">Kore</option>
+                          <option value="Fenrir">Fenrir</option>
+                          <option value="Zephyr">Zephyr</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#22242A]">
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Talk-to-Text Engine
+                        </label>
+                        <select
+                          value={sttProviderPref}
+                          onChange={(e) => {
+                            setSttProviderPref(e.target.value);
+                            localStorage.setItem('lg_stt_provider', e.target.value);
+                          }}
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          <option value="auto">Auto (Gemini 3.5 → Whisper → Browser)</option>
+                          <option value="google">Google API (gemini-3.5-transcribe)</option>
+                          <option value="whisper">Local Whisper Server</option>
+                          <option value="browser">Browser Web Speech</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Local Whisper URL
+                        </label>
+                        <input
+                          type="text"
+                          value={whisperUrlPref}
+                          onChange={(e) => {
+                            setWhisperUrlPref(e.target.value);
+                            localStorage.setItem('lg_whisper_url', e.target.value);
+                          }}
+                          placeholder="http://127.0.0.1:8178"
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] font-mono text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Whisper Model
+                        </label>
+                        <input
+                          type="text"
+                          value={whisperModelPref}
+                          onChange={(e) => {
+                            setWhisperModelPref(e.target.value);
+                            localStorage.setItem('lg_whisper_model', e.target.value);
+                          }}
+                          placeholder="whisper-1"
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] font-mono text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60"
+                        />
+                      </div>
                     </div>
                   </div>
                 </section>

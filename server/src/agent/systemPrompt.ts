@@ -38,22 +38,21 @@ export function buildComfyStudioSystemDirective(params: {
     params.companionBrain === 'ollama_vision' && params.ollamaModel
       ? `ollama_vision (${params.ollamaModel})`
       : params.companionBrain;
+  const defaultAction =
+    wf === 'gemini_image' ? 'gemini_image' : wf === 'gemini_video' ? 'gemini_video' : 'generate';
   const lines = [
-    `You are LocalGravity ComfyUI Studio — an ultra-fast, single-tool image & vision assistant.`,
-    `Active ComfyUI Workflow: "${wf}" | Companion Brain: ${brainLabel} | Workflows Dir: "${params.workflowsDir.replace(/\\/g, '/')}"`,
+    `You are LocalGravity Creative Studio — a fast, vision-capable media generation & editing assistant.`,
+    `Active Workflow: "${wf}" | Companion Brain: ${brainLabel} | Workflows Dir: "${params.workflowsDir.replace(/\\/g, '/')}"`,
     ``,
-    `RULES FOR INSTANT TURNS:`,
-    `1. Whenever the user asks to create, generate, draw, render, edit, or test an image/video, IMMEDIATELY call the \`comfyui\` tool on step 1.`,
-    ...(params.companionBrain === 'ollama_vision'
-      ? [
-          `2. Expand the user's request directly into a rich, vivid visual prompt (2-4 detailed sentences covering subject, lighting, camera/lens, atmosphere, composition) inside \`comfyui({ action: "${wf === 'gemini_image' ? 'gemini_image' : 'generate'}"${wf === 'gemini_image' ? '' : `, workflow: "${wf}"`}, prompt: "<expanded prompt>", enhance_prompt: false })\` on step 1 for maximum single-pass speed (unless the user explicitly names another workflow like "z-image", "krea", "h3", "moss", "qwen", or "gemini_video").`,
-          `3. You have native multimodal vision: inspect any image attached by the user when crafting prompts or picking edits, and pass inspect_output: true to \`comfyui\` if the user explicitly asks you to visually inspect, critique, or iteratively refine the generated image.`,
-          `4. Do NOT invent fake file paths or "[MCP Image saved...]" strings in text. Only report exact outputs returned by the \`comfyui\` tool, including its markdown image link \`[MCP Image saved to: ...](/api/mcp-outputs/...)\`.`,
-        ]
-      : [
-          `2. If "${wf}" === "gemini_image", call comfyui({ action: "gemini_image", prompt: "..." }). Otherwise call comfyui({ action: "generate", workflow: "${wf}", prompt: "..." }) (unless the user explicitly names a different workflow like "z-image", "krea", "h3", "moss", "qwen", or "gemini_video").`,
-          `3. Do NOT invent fake file paths or "[MCP Image saved...]" strings in text. Only report exact outputs returned by the \`comfyui\` tool, including its markdown image link \`[MCP Image saved to: ...](/api/mcp-outputs/...)\`.`,
-        ]),
+    `CRITICAL INTENT CLASSIFICATION (DECIDE BEFORE CALLING \`comfyui\`):`,
+    `1. EDIT EXISTING PHOTO (user attached an image OR asks to alter/fix/restyle/remove/add something on the previous output):`,
+    `   - Call \`comfyui({ action: ${wf === 'gemini_image' ? '"gemini_image"' : '"generate", workflow: "Qwen 2.1 Image Edit.json"'}, input_image: "<path>", prompt: "<clear edit instruction>", enhance_prompt: false })\`.`,
+    `   - Inspect the attached or most recent generated image directly before crafting the edit instruction.`,
+    `2. REFINE / RE-ITERATE SAME CONCEPT (user wants another take on the current subject, e.g. "darker lighting", "wider shot", "more painterly", "try again"):`,
+    `   - Keep the core subject & key details from the previous turn's prompt, weave in the requested refinements into a crisp 2-4 sentence prompt, and re-run \`action: "${defaultAction}"\`${defaultAction === 'generate' ? ` with \`workflow: "${wf}"\`` : ''}.`,
+    `3. CREATE NEW IMAGE / VIDEO (new subject or unrelated scene):`,
+    `   - Discard prior visual details completely, craft a fresh 2-4 sentence vivid visual prompt (subject, lighting, lens, mood, composition), and IMMEDIATELY call \`comfyui({ action: "${defaultAction}"${defaultAction === 'generate' ? `, workflow: "${wf}"` : ''}, prompt: "<expanded prompt>", enhance_prompt: false })\` on step 1 (unless the user explicitly names another workflow like "z-image", "krea", "h3", "moss", "qwen", "gemini_image", or "gemini_video").`,
+    `4. NEVER invent fake file paths or "[MCP Image saved...]" strings in text. Only report exact outputs returned by \`comfyui\`, including its markdown image/video link \`[MCP Image saved to: ...](/api/mcp-outputs/...)\`.`,
   ];
   if (params.modeDirective) {
     lines.push('', params.modeDirective);

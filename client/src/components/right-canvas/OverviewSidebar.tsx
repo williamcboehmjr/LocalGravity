@@ -9,6 +9,7 @@ import {
   FileText,
   BookOpen,
   ListChecks,
+  Network,
 } from 'lucide-react';
 import { useArtifactStore, ArtifactRecord } from '../../store/useArtifactStore';
 import { useSessionStore } from '../../store/useSessionStore';
@@ -38,6 +39,7 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
   const allSubagentTasks = useSessionStore((s) => s.subagentTasks);
   const setSelectedSubagentId = useSessionStore((s) => s.setSelectedSubagentId);
   const backgroundTasks = useSessionStore((s) => s.backgroundTasks);
+  const swarmState = useSessionStore((s) => s.swarmState);
 
   const subagentTasks = allSubagentTasks.filter(
     (s) => !s.thread_id || s.thread_id === sessionId
@@ -178,6 +180,25 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-[#71717A] shrink-0" />
           </button>
+
+          {swarmState && (() => {
+            const workingCount = swarmState.members.filter((m) => m.state === 'working').length;
+            return (
+              <button
+                type="button"
+                onClick={() => setActiveTab('swarm')}
+                className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-[#E3E3E3] bg-[#1D222B]/60 hover:bg-[#232934] border border-[#8AB4F8]/25 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Network className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+                  <span className="truncate font-medium">Swarm Board</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded-full text-[11px] font-mono bg-[#8AB4F8]/15 text-[#8AB4F8] shrink-0">
+                  {workingCount > 0 ? `${workingCount} active` : `${swarmState.members.length}`}
+                </span>
+              </button>
+            );
+          })()}
         </div>
 
         {/* Subagents (collapsed by default) */}

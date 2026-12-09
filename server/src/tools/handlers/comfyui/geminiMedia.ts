@@ -159,7 +159,7 @@ export async function executeGeminiMediaAction(
     ? [String(args.google_model)]
     : isVideo
       ? ['gemini-omni-1.2-flash', 'gemini-omni-1.1-flash']
-      : ['gemini-nano-banana-2.1'];
+      : ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image'];
   const reqTimeoutMs = isVideo ? 600000 : 180000;
 
   let lastStatus = 0;
@@ -172,6 +172,24 @@ export async function executeGeminiMediaAction(
 
     try {
       ctx.onStdoutChunk?.(`[Gemini API] Calling ${model} for ${isVideo ? 'video' : 'image'} generation...\n`);
+      const bodyPayload: Record<string, any> = {
+        model,
+        input: inputBlocks,
+      };
+      if (!isVideo && args.search_grounding === true) {
+        bodyPayload.tools = [{ type: 'google_search', search_types: ['web_search', 'image_search'] }];
+      }
+      const imageConfig: Record<string, any> = {};
+      if (typeof args.aspect_ratio === 'string' && args.aspect_ratio.trim()) {
+        imageConfig.aspect_ratio = args.aspect_ratio.trim();
+      }
+      if (typeof args.image_size === 'string' && args.image_size.trim()) {
+        imageConfig.image_size = args.image_size.trim();
+      }
+      if (Object.keys(imageConfig).length > 0) {
+        bodyPayload.generation_config = { image_config: imageConfig };
+      }
+
       const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
         method: 'POST',
         headers: {
@@ -179,10 +197,7 @@ export async function executeGeminiMediaAction(
           'x-goog-api-key': apiKey,
           'Api-Revision': '2026-05-20',
         },
-        body: JSON.stringify({
-          model,
-          input: inputBlocks,
-        }),
+        body: JSON.stringify(bodyPayload),
         signal: controller.signal,
       });
 
@@ -253,6 +268,14 @@ export async function executeGeminiMediaAction(
       fs.writeFileSync(localPath, Buffer.from(mediaData, 'base64'));
       const apiUrl = `/api/mcp-outputs/${copyName}`;
 
+      const allSteps = Array.isArray(data?.steps) ? data.steps : [];
+      let searchSuggestions: string | undefined;
+      for (const st of allSteps) {
+        if (st?.type === 'google_search_result' && typeof st.search_suggestions === 'string') {
+          searchSuggestions = st.search_suggestions;
+        }
+      }
+
       const outputSummary = JSON.stringify(
         {
           status: 'completed',
@@ -262,6 +285,7 @@ export async function executeGeminiMediaAction(
           mimeType: mediaMime || (isVideo ? 'video/mp4' : 'image/png'),
           localPath,
           apiUrl,
+          ...(searchSuggestions ? { searchGrounded: true } : {}),
         },
         null,
         2
@@ -269,9 +293,10 @@ export async function executeGeminiMediaAction(
       const linkLine = isVideo
         ? `[MCP Video saved to: ${localPath}](${apiUrl})`
         : `[MCP Image saved to: ${localPath}](${apiUrl})`;
+      const attributionNote = searchSuggestions ? `\nGoogle Image Search Grounding Suggestions: ${searchSuggestions}` : '';
 
       return {
-        stdout: `${outputSummary}\n${linkLine}`,
+        stdout: `${outputSummary}\n${linkLine}${attributionNote}`,
         stderr: '',
         exitCode: 0,
         durationMs: Math.round(performance.now() - startMs),
