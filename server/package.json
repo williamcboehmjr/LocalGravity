@@ -1,6 +1,6 @@
 {
   "name": "localgravity-fastify-daemon",
-  "version": "2.3.33",
+  "version": "2.3.34",
   "private": true,
   "type": "module",
   "scripts": {

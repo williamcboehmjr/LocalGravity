@@ -1,19 +1,19 @@
 {
-  "version": "v2.3.33",
-  "notes": "v2.3.33: Switch default Strata model from Qwen 3.8 / Swift-1.5 to Qwen4-35B-A3B (Balanced + PLE-Q8_0 + Loop, 131K context) with Inkling 2 Mini preserved.",
-  "pub_date": "2026-12-06T19:54:27.589Z",
+  "version": "v2.3.34",
+  "notes": "v2.3.34: Qwen4 131K context & native effort levels, honest live Strata telemetry, Fast/Deep (MTP/Loop) toggle, unified Model Selector (ComfyUI folded in), mobile bottom sheets & Reconnecting banner fix, and full Swift 1.5 label cleanup.",
+  "pub_date": "2026-12-09T06:20:20.197Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvemRZWkVlYllZU3N1OUtHTHFkbVJreXcyemw1KzFKRHR5MGtKUDZNWHBjVGsxam1ibGFSUDZyS0xIczg0dk95dmVmcnd4enBCWXI1SjB4eW1SaUFST3djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTg2NjQ4CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zM194NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjMzCjg3bWtkTEJYbE8xWXlLTVBLaE9MRmFzc3hEb0Y5S2JqbFJ1OGYxVFdNaDVGall0dERaRnBrcDM4Wm1yUGROc0p5RzVvTEN0aEJ1SGFUNk1lbndHZUJRPT0K",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.33/LocalGravity_2.3.33_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvemRrMkZDM1RBWUNJTFRzTEV3YWtMeGYyQmdRSzk0cTAyb3pBN2Y4WHMzakJpZ1FpWXUrbHpHL2UrUVhDcHdITDcrMUhRQ210YkJBUDZScEhLZEtQcFE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzk3MDAzCWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNF94NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjM0ClhPbVd5NVVoWUg2SEFXQlFIdTBDVTlqd2R6c2ZqVEdLNEpjckFNZ0dYZEU3ZzRVRzBkaCsxTkMzdkVIWWlDaCt5UkZOODVKWFZIR0xwTlFBeWh4Y0FRPT0K",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_x64_en-US.msi"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelpSdXgxSXp0SzRtK0pDanNWcUFYTm1Oa20vUjQ5UGpPNkk3blN6QUNFTzNjdHF6MmVYaHdiNHlNT3Ftb0RHNG56Tlg3bDlGR041RDNxbFNaM2tNRGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTg2ODY2CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zM19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zMwowZUVTR1hac1QxeFlGdnlKOHpYdXJWR1lxNVA4Q2V4akoycmZYNWZNNEhuYy80QWNrQUZpYlVoZmkvbjc4NzJRNHFVSmVBU1U2cytlRUN6eTJzZGpDQT09Cg==",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.33/LocalGravity_2.3.33_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelNxSnpoOXphUXk0R09qa0dUMG1ZajdQN3Jjb3BjNS9XNW9XU2hiTjZaWi9neEppSWpwMHBnaEVKazBCbGRqdmxFYmRtUW4xTlVoYUdZTHMvbUNRMkE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzk3MjE5CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zNApUR09lV1ByQmJEdGRCU3JnM253dU5rUC9mY1g2Zm0yTzU3MThOQTdkYW9URm1uaER4SEt1cHo0OFFCZ1BnQWs5cnVPYURJK0cwaXBPUGwyNU5lOTlEUT09Cg==",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_amd64.AppImage"
     },
     "android-aarch64": {
       "signature": "",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.33/LocalGravity_2.3.33_arm64.apk"
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_arm64.apk"
     }
   }
 }
