@@ -46,7 +46,6 @@ import { useArtifactStore } from '../../store/useArtifactStore';
 import { useTelemetryStore } from '../../store/useTelemetryStore';
 import { ModelTier, ThinkingBudget, GoogleThinkingLevel } from '../../types/protocol';
 import { MessageQueueList } from './MessageQueueList';
-import { ComfyStudioPopover } from './ComfyStudioPopover';
 import { AttachmentStrip } from './AttachmentStrip';
 
 interface PromptBarProps {
@@ -65,7 +64,7 @@ interface PromptBarProps {
 }
 
 const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
-  high: { name: 'Qwen4 35B-A3B', sub: 'Strata Balanced + PLE-Q8 + MTP + Vision • 128K' },
+  high: { name: 'Qwen4 35B-A3B', sub: 'Strata Compact + PLE-Q8 + MTP + Vision • 131K' },
   medium: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
   low: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
   inkling: { name: 'Inkling 2 Mini', sub: 'Strata SQ-10 + DSpark + Vision • 100% VRAM' },
@@ -76,14 +75,27 @@ const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
 };
 
 const BUDGET_LABELS: Record<ThinkingBudget, string> = {
-  off: 'Think: Off',
+  off: 'Off',
   fast: 'Fast',
   deep: 'Deep',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-  xhigh: 'Extra High',
+  xhigh: 'X-High',
 };
+
+function shortComfyWorkflowLabel(wf: string): string {
+  const lower = (wf || '').toLowerCase();
+  if (lower.includes('moss')) return 'MOSS Image';
+  if (lower.includes('z-image') && lower.includes('turbo')) return 'Z-Image Turbo';
+  if (lower.includes('z-image')) return 'Z-Image';
+  if (lower.includes('krea')) return 'Krea 2 Spice';
+  if (lower.includes('minimax h3.json') || lower === 'h3 video') return 'MiniMax H3 Video';
+  if (lower.includes('h3')) return 'MiniMax H3 Image';
+  if (lower.includes('qwen')) return 'Qwen Image Edit';
+  if (lower === 'gemini_image') return 'Nano Banana';
+  return (wf || 'ComfyUI').replace(/\.json$/i, '');
+}
 
 const GOOGLE_THINKING_LEVELS: Record<string, GoogleThinkingLevel[]> = {
   'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
@@ -193,7 +205,7 @@ export const ANTIGRAVITY_SLASH_COMMANDS: SlashCommandItem[] = [
   {
     command: '/vision',
     title: 'Strata Multimodal Vision & Screen Check',
-    description: 'Inspect live desktop screen or verify Qwen 3.8 Flash-Next Vision on Strata port 8080',
+    description: 'Inspect live desktop screen or verify Qwen4 35B-A3B Vision on Strata port 8080',
     badge: 'Vision',
     icon: <Eye className="w-3.5 h-3.5 text-indigo-400 shrink-0" />,
   },
@@ -265,6 +277,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     apiBaseUrl,
     comfyConfig,
     comfyCapabilities,
+    comfyWorkflows,
     comfyApiUnsupported,
     comfySwitchingStatus,
     updateComfyConfigRemote,
@@ -707,6 +720,38 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     });
   };
 
+  const handleSelectComfyWorkflow = (workflowFile: string) => {
+    setShowModelMenu(false);
+    void updateComfyConfigRemote({
+      studioMode: true,
+      defaultWorkflow: workflowFile,
+    });
+  };
+
+  const unifiedComfyWorkflowOptions = (() => {
+    const presets = comfyCapabilities?.presets || [];
+    if (presets.length > 0) {
+      return presets.map((p) => ({
+        file: p.workflow,
+        label: p.label,
+        hint: [p.stepsHint, p.speedHint, p.vramHint].filter(Boolean).join(' • ') || 'ComfyUI workflow',
+      }));
+    }
+    if (comfyWorkflows.length > 0) {
+      return comfyWorkflows.map((f) => ({
+        file: f,
+        label: shortComfyWorkflowLabel(f),
+        hint: 'ComfyUI Image / Video Workflow',
+      }));
+    }
+    return [
+      { file: 'Moss Image.json', label: 'MOSS Image (Default)', hint: 'Balanced (25 steps)' },
+      { file: 'z-image.json', label: 'Z-Image Turbo', hint: 'Ultra-Fast (9 steps)' },
+      { file: 'Famegrid Krea 2 Spice V2 - Simplified.json', label: 'Krea 2 Spice Turbo', hint: 'Very Fast (8 steps)' },
+      { file: 'H3 Image Easy Workflow.json', label: 'MiniMax H3 Image', hint: 'Heavy quality workflow' },
+    ];
+  })();
+
   const isComfyOllamaMode =
     comfyConfig.studioMode &&
     (comfyConfig.companionBrain === 'ollama_vision' ||
@@ -869,7 +914,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     >
       {/* LocalGravity `/` Slash Commands Popover */}
       {showSlashPopover && filteredSlashCommands.length > 0 && (
-        <div className="absolute bottom-full left-3 mb-2 w-80 sm:w-96 max-h-72 overflow-y-auto bg-[#1B1B1E] border border-[#2E2E34] rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 select-none">
+        <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:left-3 sm:mb-2 sm:w-96 max-h-[60vh] overflow-y-auto bg-[#1B1B1E] border border-[#2E2E34] rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 select-none">
           <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-[#6E6E73] px-2.5 py-1">
             <span>LocalGravity Slash Commands</span>
             <span className="font-mono text-[9px] text-[#55555A]">↑↓ Navigate • Tab/Enter</span>
@@ -911,7 +956,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
       {/* @file / @folder / @mcp Autocomplete Popover */}
       {showMentionPopover && mentionCandidates.length > 0 && (
-        <div className="absolute bottom-full left-3 mb-2 w-72 max-h-52 overflow-y-auto bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1.5 z-40 space-y-0.5 select-none">
+        <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:left-3 sm:mb-2 sm:w-72 max-h-52 overflow-y-auto bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1.5 z-40 space-y-0.5 select-none">
           <div className="text-[10px] font-medium uppercase tracking-wider text-[#6E6E73] px-2 py-1">
             Context Mentions
           </div>
@@ -1096,24 +1141,28 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               }}
               title={comfySwitchingStatus || undefined}
               className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border transition-all ${
-                isComfyOllamaMode
+                comfyConfig.studioMode
                   ? 'text-violet-100 bg-violet-950/60 border-violet-500/50 hover:bg-violet-900/70'
                   : 'text-[#E8EAED] bg-[#222327] border-[#34363B] hover:bg-[#2A2B30] hover:border-[#42444A]'
               }`}
             >
               {comfySwitchingStatus ? (
                 <RefreshCw className="w-3 h-3 text-violet-300 animate-spin shrink-0" />
+              ) : isComfyOllamaMode ? (
+                <Eye className="w-3 h-3 text-violet-300 shrink-0" />
               ) : (
-                isComfyOllamaMode && <Eye className="w-3 h-3 text-violet-300 shrink-0" />
+                comfyConfig.studioMode && <Palette className="w-3 h-3 text-fuchsia-300 shrink-0" />
               )}
               <span className="truncate max-w-[130px] sm:max-w-[200px]">
                 {comfySwitchingStatus
                   ? comfySwitchingStatus
                   : isComfyOllamaMode
                     ? `Comfy • ${activeComfyOllamaModel}`
-                    : brainProvider === 'google_ai_studio'
-                      ? getGoogleModelOption(selectedGoogleModel).name
-                      : TIER_LABELS[selectedTier].name}
+                    : comfyConfig.studioMode
+                      ? `Comfy • ${shortComfyWorkflowLabel(comfyConfig.defaultWorkflow)}`
+                      : brainProvider === 'google_ai_studio'
+                        ? getGoogleModelOption(selectedGoogleModel).name
+                        : TIER_LABELS[selectedTier].name}
               </span>
               <ChevronDown className="w-3 h-3 text-[#9AA0A6]" />
             </button>
@@ -1131,10 +1180,10 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             )}
 
             {showModelMenu && (
-              <div className="absolute bottom-full left-0 mb-1.5 w-80 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1 z-50 space-y-0.5 max-h-[70vh] overflow-y-auto">
+              <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:left-0 sm:mb-1.5 sm:w-80 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 max-h-[70vh] overflow-y-auto">
                 {brainProvider === 'google_ai_studio' ? (
                   GOOGLE_MODEL_OPTIONS.map((opt) => {
-                    const isActive = !isComfyOllamaMode && selectedGoogleModel === opt.id;
+                    const isActive = !comfyConfig.studioMode && selectedGoogleModel === opt.id;
                     return (
                       <button
                         key={opt.id}
@@ -1156,7 +1205,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   })
                 ) : (
                   (['high', 'medium', 'inkling', 'inkling_orch'] as ModelTier[]).map((tier) => {
-                    const isActive = !isComfyOllamaMode && selectedTier === tier;
+                    const isActive = !comfyConfig.studioMode && selectedTier === tier;
                     return (
                       <button
                         key={tier}
@@ -1177,6 +1226,36 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     );
                   })
                 )}
+
+                <div className="my-1 border-t border-[#2E2E32]" />
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-fuchsia-300/90 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1">
+                    <Palette className="w-3 h-3 text-fuchsia-400" />
+                    <span>ComfyUI Image / Video</span>
+                  </span>
+                  <span className="font-mono text-[9px] text-[#7E828A]">Settings for Brain</span>
+                </div>
+                {unifiedComfyWorkflowOptions.map((wf) => {
+                  const isActive = comfyConfig.studioMode && !isComfyOllamaMode && comfyConfig.defaultWorkflow === wf.file;
+                  return (
+                    <button
+                      key={wf.file}
+                      type="button"
+                      onClick={() => handleSelectComfyWorkflow(wf.file)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
+                        isActive
+                          ? 'bg-fuchsia-950/60 text-fuchsia-100 border border-fuchsia-500/30'
+                          : 'text-[#9A9A9E] hover:bg-[#242428] hover:text-[#E3E3E3]'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="font-medium truncate">{wf.label}</div>
+                        <div className="text-[10px] text-fuchsia-300/80 font-mono truncate">{wf.hint}</div>
+                      </div>
+                      {isActive && <Check className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />}
+                    </button>
+                  );
+                })}
 
                 <div className="my-1 border-t border-[#2E2E32]" />
                 <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300/90 flex items-center justify-between">
@@ -1216,14 +1295,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             )}
           </div>
 
-          <ComfyStudioPopover
-            onCloseOtherMenus={() => {
-              setShowModelMenu(false);
-              setShowBudgetMenu(false);
-              setShowAttachMenu(false);
-            }}
-          />
-
           {/* Thinking Effort Dropdown (hidden for Google/Strata Orchestrators and fast ComfyUI Ollama Vision) */}
           {!isComfyOllamaMode && !((brainProvider === 'google_ai_studio' && isGoogleOrchestratorModel(selectedGoogleModel)) || (brainProvider !== 'google_ai_studio' && (selectedTier === 'medium' || selectedTier === 'low' || selectedTier === 'inkling_orch'))) && (() => {
             const isGoogle = brainProvider === 'google_ai_studio';
@@ -1234,7 +1305,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               : null;
             const buttonLabel = isGoogle && activeGoogleLevel
               ? GOOGLE_LEVEL_LABELS[activeGoogleLevel]
-              : BUDGET_LABELS[thinkingBudget] || 'Fast';
+              : BUDGET_LABELS[thinkingBudget] || 'High';
 
             return (
               <div className="relative shrink-0">
@@ -1245,14 +1316,14 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     setShowModelMenu(false);
                   }}
                   className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[#9AA0A6] hover:text-[#E3E3E3] hover:bg-[#28282C] transition-colors"
-                  title={isGoogle ? 'Thinking Level' : 'Thinking Effort'}
+                  title={isGoogle ? 'Thinking Level' : 'Qwen4 Thinking Effort'}
                 >
                   <span>{buttonLabel}</span>
                   <ChevronDown className="w-3 h-3" />
                 </button>
 
                 {showBudgetMenu && (
-                  <div className="absolute bottom-full right-0 sm:right-auto sm:left-0 mb-1.5 w-40 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1 z-50 space-y-0.5">
+                  <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:right-0 sm:mb-1.5 sm:w-44 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1 z-50 space-y-0.5">
                     {isGoogle
                       ? googleLevels.map((lvl) => (
                           <button
@@ -1274,7 +1345,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                             )}
                           </button>
                         ))
-                      : (['off', 'fast', 'deep'] as ThinkingBudget[]).map((b) => (
+                      : (['off', 'low', 'high', 'xhigh'] as ThinkingBudget[]).map((b) => (
                           <button
                             key={b}
                             type="button"
@@ -1288,9 +1359,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                                 : 'text-[#9A9A9E] hover:bg-[#242428] hover:text-[#E3E3E3]'
                             }`}
                           >
-                            <span className="capitalize">
-                              {b === 'off' ? 'Off' : `${b} Thinking`}
-                            </span>
+                            <span>{BUDGET_LABELS[b]}</span>
                             {thinkingBudget === b && (
                               <Check className="w-3.5 h-3.5 text-[#E3E3E3]" />
                             )}
@@ -1308,7 +1377,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           {/* Live Inference Telemetry Pill */}
           {(() => {
             const genRate = lastGenTokPerSec || tokensPerSec || 0;
-            const kvBudget = kvBudgetTokens || 65536;
+            const kvBudget = kvBudgetTokens || 131072;
             const promptToks = lastPromptTokens || 0;
             const kvPct = kvBudget > 0 ? Math.round((promptToks / kvBudget) * 100) : 0;
             const kvWarn = kvPct >= 85;
@@ -1448,7 +1517,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               type="button"
               onClick={handleSubmit}
               disabled={!hasContent}
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 ${
                 hasContent
                   ? 'bg-white hover:bg-[#F1F3F4] text-[#101114] cursor-pointer shadow-md'
                   : 'bg-[#282A2E] text-[#5F6368] cursor-not-allowed border border-[#3C4044]'

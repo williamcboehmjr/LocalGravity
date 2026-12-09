@@ -6,6 +6,17 @@ import { unloadAllOllamaModels } from '../tools/handlers/comfyui/ollamaClient.js
 
 export type GpuEngineState = 'active' | 'standby' | 'waking';
 export type StrataProfileId = 'qwen4-35b-a3b' | 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10';
+export type InferenceEngineType = 'strata' | 'basalt' | 'llama-server' | 'external';
+
+export interface StrataRuntimeConfigSummary {
+  engineType: InferenceEngineType;
+  modelName?: string;
+  maxContext?: number;
+  kvCacheMode?: 'int8' | 'Q4' | 'fp16';
+  mtpEnabled?: boolean;
+  loopEnabled?: boolean;
+  visionEnabled?: boolean;
+}
 
 export interface LlamaSidecarDeps {
   spawn?: typeof spawn;
@@ -579,6 +590,93 @@ export class LlamaMoESidecar {
     this.offloadedAt = new Date().toISOString();
     this.appendLog('[LlamaMoE] Strata successfully offloaded. GPU VRAM: 0 MB (Standby mode).');
     console.log('[LlamaMoE] Strata successfully offloaded. GPU VRAM: 0 MB (Standby mode).');
+  }
+
+  public getActiveRuntimeSummary(requestedProfile: StrataProfileId = this.activeProfile): StrataRuntimeConfigSummary | null {
+    try {
+      const { configPath } = this.resolveProfileConfig(requestedProfile);
+      if (!this.deps.existsSync(configPath)) return null;
+      const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as Record<string, any>;
+      const args = Array.isArray(raw.args) ? raw.args.map(String) : [];
+      const readFlag = (names: string[]): string | undefined => {
+        for (const flag of names) {
+          const idx = args.indexOf(flag);
+          if (idx >= 0 && idx + 1 < args.length) return args[idx + 1];
+        }
+        return undefined;
+      };
+      const maxCtxRaw = readFlag(['--max-ctx', '--max-context']);
+      const kvRaw = readFlag(['--kv', '--kv-cache'])?.toLowerCase();
+      const loopEnabled = Boolean(raw.qwen4_loop || args.includes('--loop-adapter') || args.includes('--loop-file'));
+      const mtpConfigured = Boolean(raw.qwen4_mtp && String(raw.qwen4_mtp_mode || 'auto').toLowerCase() !== 'off');
+      const visionEnabled = args.includes('--vision') || Boolean(raw.vision);
+      return {
+        engineType: 'strata',
+        modelName: typeof raw.model_name === 'string' ? raw.model_name : undefined,
+        maxContext: maxCtxRaw && /^\d+$/.test(maxCtxRaw) ? Number(maxCtxRaw) : undefined,
+        kvCacheMode: kvRaw === 'int8' || kvRaw === 'fp16' ? kvRaw : kvRaw === 'q4' ? 'Q4' : undefined,
+        mtpEnabled: mtpConfigured && !loopEnabled,
+        loopEnabled,
+        visionEnabled,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public setQwen4LoopMode(loopEnabled: boolean): { success: boolean; loopEnabled: boolean; error?: string } {
+    try {
+      const { configPath } = this.resolveProfileConfig('qwen4-35b-a3b');
+      if (!fs.existsSync(configPath)) {
+        return { success: false, loopEnabled: false, error: `Config not found: ${configPath}` };
+      }
+      const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as Record<string, any>;
+      let args: string[] = Array.isArray(raw.args) ? raw.args.map(String) : [];
+
+      const stripFlagWithVal = (arr: string[], flag: string): string[] => {
+        const out: string[] = [];
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i] === flag) {
+            i++;
+            continue;
+          }
+          out.push(arr[i]);
+        }
+        return out;
+      };
+      args = stripFlagWithVal(args, '--loop-adapter');
+      args = stripFlagWithVal(args, '--loop-passes');
+      args = stripFlagWithVal(args, '--loop-file');
+      args = stripFlagWithVal(args, '--loop');
+
+      if (loopEnabled) {
+        let loopPath = typeof raw.qwen4_loop === 'string' ? raw.qwen4_loop : '';
+        if (!loopPath || !fs.existsSync(loopPath)) {
+          const modelFlagIdx = args.indexOf('--model');
+          const modelPath = modelFlagIdx >= 0 && modelFlagIdx + 1 < args.length ? args[modelFlagIdx + 1] : '';
+          if (modelPath) {
+            const candidate = path.join(path.dirname(modelPath), 'Qwen4-35B-A3B-Loop.safetensors');
+            if (fs.existsSync(candidate)) loopPath = candidate;
+          }
+        }
+        if (!loopPath || !fs.existsSync(loopPath)) {
+          return { success: false, loopEnabled: false, error: 'Qwen4-35B-A3B-Loop.safetensors not found on disk' };
+        }
+        args.push('--loop-adapter', loopPath, '--loop-passes', '2');
+        raw.qwen4_loop = loopPath;
+        raw.loop_direct_t1 = true;
+      } else {
+        delete raw.qwen4_loop;
+        delete raw.loop_direct_t1;
+      }
+
+      raw.args = args;
+      if (Array.isArray(raw.args_written)) raw.args_written = [...args];
+      fs.writeFileSync(configPath, JSON.stringify(raw, null, 2) + '\n', 'utf-8');
+      return { success: true, loopEnabled };
+    } catch (err: any) {
+      return { success: false, loopEnabled: false, error: err?.message || String(err) };
+    }
   }
 
   public async stop(): Promise<void> {

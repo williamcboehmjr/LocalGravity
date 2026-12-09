@@ -586,6 +586,21 @@ export async function createDaemonServer(options?: {
     return tabby.getIdleStatus();
   });
 
+  app.post('/api/gpu/mode', async (req) => {
+    const { mode } = (req.body || {}) as { mode?: 'fast' | 'deep' };
+    const wantDeep = mode === 'deep';
+    const sidecar = LlamaMoESidecar.getInstance();
+    const res = sidecar.setQwen4LoopMode(wantDeep);
+    if (!res.success) return { success: false, mode: wantDeep ? 'deep' : 'fast', loopEnabled: false, error: res.error };
+
+    const state = await sidecar.getState();
+    if (state === 'active' && sidecar.getActiveProfile() === 'qwen4-35b-a3b') {
+      await tabby.offloadGpu('mode_switch');
+      await tabby.wakeGpu();
+    }
+    return { success: true, mode: wantDeep ? 'deep' : 'fast', loopEnabled: res.loopEnabled };
+  });
+
   app.post('/api/system/restart', async () => {
     console.log('[System] Self-restart requested via API.');
     broadcastSync({

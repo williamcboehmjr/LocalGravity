@@ -476,7 +476,7 @@ function formatCompactToolLabel(item: ToolCallItemData): {
     const act = args?.action ? String(args.action) : 'inspect';
     return {
       prefix: act === 'test_vision' ? 'Tested Vision' : act === 'restart' ? 'Restarted Engine' : 'Inspected Engine',
-      target: 'Strata • Qwen 3.8 Flash-Next (Port 8080)',
+      target: 'Strata • Qwen4 35B-A3B (Port 8080)',
       isFileRow: false,
       isRead: false,
       isEdit: false,
@@ -2298,8 +2298,8 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
                 (brainProvider === 'google_ai_studio'
                   ? getGoogleModelOption(selectedGoogleModel).name
                   : activeModelName
-                  ? `Swift 1.5 (${activeModelName})`
-                  : 'Swift 1.5 Flash-Next (Vision)')}
+                  ? `Strata (${activeModelName})`
+                  : 'Qwen4 35B-A3B (Strata)')}
             </span>
             {Boolean(msg.outputTokens && msg.outputTokens > 0) && (
               <>
@@ -2710,8 +2710,8 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                   </>
                 ) : (
                   <>
-                    Powered by <strong className="text-[#E8EAED]">Strata • Qwen 3.8 Flash-Next</strong>{' '}
-                    (IQ3_S + Vision • 64k). Reference context with{' '}
+                    Powered by <strong className="text-[#E8EAED]">Strata • Qwen4 35B-A3B</strong>{' '}
+                    (Compact + PLE-Q8 + MTP • 131K). Reference context with{' '}
                     <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
                     <code className="text-[#8AB4F8]">/</code>.
                   </>
@@ -2769,7 +2769,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                   <button
                     type="button"
                     onClick={() =>
-                      onQuickSend('/vision Run inspect_models with test_vision and verify Strata Qwen 3.8 Flash-Next vision status')
+                      onQuickSend('/vision Run inspect_models with test_vision and verify Strata Qwen4 35B-A3B vision status')
                     }
                     className="p-3 rounded-xl bg-[#17181B] hover:bg-[#1F2024] border border-[#282A2F] hover:border-[#3A3D45] transition-all cursor-pointer group space-y-1"
                   >
@@ -2778,7 +2778,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                       <span>/vision Test Strata Vision</span>
                     </div>
                     <p className="text-[11px] text-[#6E6E73] leading-snug">
-                      Verify live multimodal vision on Strata port 8080 with Qwen 3.8 Flash-Next
+                      Verify live multimodal vision on Strata port 8080 with Qwen4 35B-A3B
                     </p>
                   </button>
                 )}

@@ -76,12 +76,13 @@ export class TabbyEngine implements InferenceBackend {
   private activeTier: ModelTier = 'high';
   private swapStatus: 'idle' | 'swapping' | 'ready' | 'generating' | 'error' = 'idle';
   private activeGenerationCount = 0;
-  private lastSwapDurationMs = 840;
-  private tokensPerSec = 68.4;
-  private lastGenTokPerSec = 68.4;
+  private lastSwapDurationMs = 0;
+  private tokensPerSec = 0;
+  private lastGenTokPerSec = 0;
   private lastPromptEvalTokPerSec = 0;
   private lastPromptTokens = 0;
   private lastCompletionTokens = 0;
+  private lastCacheTokens = 0;
   private lastLatencyMs = 0;
   private connected = false;
   private sysramCache: Record<ModelTier, SysRamWarmStatus>;
@@ -649,8 +650,12 @@ export class TabbyEngine implements InferenceBackend {
     const spec = TIER_SPECS[this.activeTier];
     const isGoogle = this.googleEngine.getProvider() === 'google_ai_studio';
     const activeProfile = this.sidecar?.getActiveProfile?.() || getStrataProfileForTier(this.activeTier);
+    const rt = !isGoogle ? this.sidecar?.getActiveRuntimeSummary?.(activeProfile) : null;
     const kvBudgetTokens =
-      this.activeTier === 'inkling' || this.activeTier === 'inkling_orch' ? 26624 : spec.maxSeqLen;
+      rt?.maxContext ||
+      (this.activeTier === 'inkling' || this.activeTier === 'inkling_orch' ? 65536 : spec.maxSeqLen);
+    const cacheMode = rt?.kvCacheMode || spec.cacheMode;
+    const draftMode = rt ? (rt.loopEnabled ? 'off' : rt.mtpEnabled ? 'mtp' : spec.draftMode) : spec.draftMode;
     return {
       connected: isGoogle ? true : this.connected,
       tabbyUrl: this.tabbyBaseUrl,
@@ -668,12 +673,15 @@ export class TabbyEngine implements InferenceBackend {
       lastPromptEvalTokPerSec: this.lastPromptEvalTokPerSec,
       lastPromptTokens: this.lastPromptTokens,
       lastCompletionTokens: this.lastCompletionTokens,
+      lastCacheTokens: this.lastCacheTokens,
       lastLatencyMs: this.lastLatencyMs,
       kvBudgetTokens,
-      cacheMode: spec.cacheMode,
+      cacheMode,
       autosplitReserveMb: spec.autosplitReserve[0],
-      draftMode: spec.draftMode,
+      draftMode,
       hybridDraftTokens: spec.hybridDraftTokens,
+      engineType: isGoogle ? 'external' : rt?.engineType || 'strata',
+      loopEnabled: Boolean(rt?.loopEnabled),
       sysramCache: this.sysramCache,
     };
   }
@@ -1112,22 +1120,30 @@ export class TabbyEngine implements InferenceBackend {
     }
 
     if (strataMode) {
+      const normalizeQwen4Effort = (effort?: string): 'off' | 'low' | 'high' | 'xhigh' => {
+        const e = String(effort || '').toLowerCase();
+        if (e === 'none' || e === 'off') return 'off';
+        if (e === 'low' || e === 'fast') return 'low';
+        if (e === 'xhigh') return 'xhigh';
+        return 'high';
+      };
       const activeCfg = orchestratorCfg || adaptive!;
       if (!activeCfg.enableThinking) {
-        requestBody.chat_template_kwargs = { enable_thinking: false };
-        requestBody.reasoning_effort = 'none';
+        requestBody.chat_template_kwargs = { enable_thinking: false, reasoning_effort: 'off' };
+        requestBody.reasoning_effort = 'off';
         requestBody.reasoning_budget_tokens = 0;
         requestBody.thinking_budget_tokens = 0;
       } else {
+        const mappedEffort = normalizeQwen4Effort(activeCfg.reasoningEffort);
         const cappedBudget = Math.min(
           activeCfg.reasoningBudgetTokens,
           resolveReasoningTokenCap(params.thinkingBudget) || activeCfg.reasoningBudgetTokens
         );
         requestBody.chat_template_kwargs = {
           enable_thinking: true,
-          reasoning_effort: activeCfg.reasoningEffort,
+          reasoning_effort: mappedEffort,
         };
-        requestBody.reasoning_effort = activeCfg.reasoningEffort;
+        requestBody.reasoning_effort = mappedEffort;
         requestBody.reasoning_budget_tokens = cappedBudget;
         requestBody.thinking_budget_tokens = cappedBudget;
       }
@@ -1616,6 +1632,7 @@ export class TabbyEngine implements InferenceBackend {
             }
             if (typeof t.prompt_n === 'number') this.lastPromptTokens = t.prompt_n;
             if (typeof t.predicted_n === 'number') this.lastCompletionTokens = t.predicted_n;
+            if (typeof t.cache_n === 'number') this.lastCacheTokens = t.cache_n;
           }
 
           if (parsed?.usage && typeof parsed.usage === 'object') {

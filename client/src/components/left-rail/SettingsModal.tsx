@@ -27,6 +27,8 @@ import {
   BrainProviderId,
   GoogleModelId,
 } from '../../store/useSessionStore';
+import { useTelemetryStore } from '../../store/useTelemetryStore';
+import type { ComfyCompanionBrainId } from '../../types/protocol';
 import { testBrainConnection, cleanHostAndPort } from '../../utils/connectionTester';
 import {
   checkForAppUpdates,
@@ -68,7 +70,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     googleHasApiKey,
     googleMaskedApiKey,
     setBrainProviderState,
+    comfyConfig,
+    comfyWorkflows,
+    updateComfyConfigRemote,
+    freeComfyVramRemote,
   } = useSessionStore();
+  const { loopEnabled } = useTelemetryStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [inputHost, setInputHost] = useState(brainHost || '127.0.0.1');
@@ -77,6 +84,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [googleKeyInput, setGoogleKeyInput] = useState('');
   const [providerStatusMsg, setProviderStatusMsg] = useState<string | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [switchingEngineMode, setSwitchingEngineMode] = useState(false);
   const [showOtherEngineConfig, setShowOtherEngineConfig] = useState(false);
 
   const [testState, setTestState] = useState<{
@@ -86,7 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   }>({ status: 'idle' });
 
   const [highModel, setHighModel] = useState(
-    'Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS (Strata + Vision • 64k)'
+    'Qwen4-35B-A3B-Compact (Strata + PLE-Q8 + MTP + Vision • 131K)'
   );
   const [ramdiskPath, setRamdiskPath] = useState('R:\\models');
 
@@ -669,6 +677,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Qwen4 Engine Mode (MTP vs Looped Transformer)
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={switchingEngineMode}
+                            onClick={async () => {
+                              setSwitchingEngineMode(true);
+                              setProviderStatusMsg('Switching Qwen4 to Fast Mode (MTP)...');
+                              try {
+                                const res = await fetch(`${apiBaseUrl}/api/gpu/mode`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ mode: 'fast' }),
+                                });
+                                const d = await res.json();
+                                setProviderStatusMsg(d.success ? 'Qwen4 set to Fast (MTP) mode' : d.error || 'Mode switch failed');
+                              } catch {
+                                setProviderStatusMsg('Failed to contact Central Brain');
+                              } finally {
+                                setSwitchingEngineMode(false);
+                              }
+                            }}
+                            className={`text-left p-2.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                              !loopEnabled
+                                ? 'bg-[#15221D]/70 border-emerald-400/50 text-[#F4F4F5]'
+                                : 'bg-[#0F1013] border-[#272A31] text-[#9A9A9E] hover:border-[#343740]'
+                            }`}
+                          >
+                            <div className="font-medium">Fast (MTP Speculative)</div>
+                            <div className="text-[11px] text-[#8E8E93] mt-0.5">~84–93 tok/s • Single pass + MTP</div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={switchingEngineMode}
+                            onClick={async () => {
+                              setSwitchingEngineMode(true);
+                              setProviderStatusMsg('Switching Qwen4 to Deep Mode (Loop 2-Pass)...');
+                              try {
+                                const res = await fetch(`${apiBaseUrl}/api/gpu/mode`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ mode: 'deep' }),
+                                });
+                                const d = await res.json();
+                                setProviderStatusMsg(d.success ? 'Qwen4 set to Deep (Loop 2-Pass) mode' : d.error || 'Mode switch failed');
+                              } catch {
+                                setProviderStatusMsg('Failed to contact Central Brain');
+                              } finally {
+                                setSwitchingEngineMode(false);
+                              }
+                            }}
+                            className={`text-left p-2.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                              loopEnabled
+                                ? 'bg-[#1A202C]/70 border-[#8AB4F8]/60 text-[#F4F4F5]'
+                                : 'bg-[#0F1013] border-[#272A31] text-[#9A9A9E] hover:border-[#343740]'
+                            }`}
+                          >
+                            <div className="font-medium">Deep (Loop 2-Pass)</div>
+                            <div className="text-[11px] text-[#8E8E93] mt-0.5">Higher accuracy • Disables MTP</div>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
                           Model Cache Path (RAMDisk)
                         </label>
                         <input
@@ -681,6 +755,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     </div>
                   </section>
                 )}
+
+                <section className="space-y-3">
+                  <div>
+                    <h3 className="text-[13.5px] font-medium text-[#F4F4F5]">ComfyUI Studio & Companion Brain</h3>
+                    <p className="text-[12px] text-[#8E8E93] mt-0.5">
+                      Choose which brain expands image prompts and manage ComfyUI VRAM (select workflows directly from the chat Model menu).
+                    </p>
+                  </div>
+                  <div className="bg-[#17181C] border border-[#24262B] rounded-xl p-4 space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Prompt Companion Brain
+                        </label>
+                        <select
+                          value={comfyConfig.companionBrain}
+                          onChange={(e) =>
+                            void updateComfyConfigRemote({
+                              companionBrain: e.target.value as ComfyCompanionBrainId,
+                            })
+                          }
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          <option value="auto">Auto (Smart Fastest)</option>
+                          <option value="ollama_vision">Ollama Vision (Fast GPU Swap)</option>
+                          <option value="gemini_flash">Gemini 3.8 Flash (0 MB GPU)</option>
+                          <option value="cpu_lightweight">Local CPU Companion (0 MB GPU)</option>
+                          <option value="gemma4_litert">Gemma 4 E4B (LiteRT-LM)</option>
+                          <option value="strata">Strata (Qwen4 35B-A3B)</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                          Default Image Workflow
+                        </label>
+                        <select
+                          value={comfyConfig.defaultWorkflow}
+                          onChange={(e) =>
+                            void updateComfyConfigRemote({ defaultWorkflow: e.target.value })
+                          }
+                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                        >
+                          {(comfyWorkflows.length > 0
+                            ? comfyWorkflows
+                            : [
+                                'Moss Image.json',
+                                'z-image.json',
+                                'Famegrid Krea 2 Spice V2 - Simplified.json',
+                                'H3 Image Easy Workflow.json',
+                              ]
+                          ).map((wf) => (
+                            <option key={wf} value={wf}>
+                              {wf.replace(/\.json$/i, '')}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-[#22242A]">
+                      <span className="text-[11.5px] text-[#8E8E93]">
+                        Mode: <strong className="text-[#E4E4E7]">{comfyConfig.studioMode ? 'ComfyUI Active' : 'Chat Model Active'}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void freeComfyVramRemote()}
+                        className="px-3 py-1.5 rounded-lg bg-[#23252C] hover:bg-[#2E313A] text-xs font-medium text-[#E4E4E7] transition-colors cursor-pointer"
+                      >
+                        Free ComfyUI VRAM
+                      </button>
+                    </div>
+                  </div>
+                </section>
 
                 <button
                   type="button"

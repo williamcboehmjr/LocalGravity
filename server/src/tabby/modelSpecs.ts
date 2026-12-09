@@ -8,6 +8,9 @@
 
 import { ModelTier, ThinkingBudget } from '../db/database.js';
 
+export type KvCacheMode = 'int8' | 'Q4' | 'fp16';
+export type DraftMode = 'mtp' | 'dspark' | 'ngram' | 'off';
+
 export interface TierModelSpec {
   tier: ModelTier;
   displayName: string;
@@ -16,10 +19,10 @@ export interface TierModelSpec {
   fallbackFolderNames: string[];
   bpw: string;
   maxSeqLen: number;
-  cacheMode: 'Q4';
+  cacheMode: KvCacheMode;
   autosplitReserve: [number];
   visionOffload: boolean;
-  draftMode: 'ngram';
+  draftMode: DraftMode;
   hybridDraftTokens: number;
   estimatedVramGb: number;
 }
@@ -48,12 +51,15 @@ export interface TabbyEngineTelemetry {
   lastPromptEvalTokPerSec?: number;
   lastPromptTokens?: number;
   lastCompletionTokens?: number;
+  lastCacheTokens?: number;
   lastLatencyMs?: number;
   kvBudgetTokens?: number;
-  cacheMode: 'Q4';
+  cacheMode: KvCacheMode;
   autosplitReserveMb: number;
-  draftMode: 'ngram';
+  draftMode: DraftMode;
   hybridDraftTokens: number;
+  engineType?: 'strata' | 'basalt' | 'llama-server' | 'external';
+  loopEnabled?: boolean;
   sysramCache: Record<ModelTier, SysRamWarmStatus>;
 }
 
@@ -78,14 +84,14 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     shortLabel: 'Orch: Qwen4 35B-A3B',
     modelName: 'orchestrator-qwen4-35b-a3b',
     fallbackFolderNames: ['Qwen4-35B-A3B'],
-    bpw: 'Think-Once → Fast Execute (PLE-Q8 + MTP)',
-    maxSeqLen: 65536,
-    cacheMode: 'Q4',
+    bpw: 'Compact Strata + PLE-Q8 + MTP (Think-Once)',
+    maxSeqLen: 131072,
+    cacheMode: 'int8',
     autosplitReserve: [256],
     visionOffload: true,
-    draftMode: 'ngram',
-    hybridDraftTokens: 4,
-    estimatedVramGb: 14.8,
+    draftMode: 'mtp',
+    hybridDraftTokens: 2,
+    estimatedVramGb: 12.8,
   },
   medium: {
     tier: 'medium',
@@ -93,14 +99,14 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     shortLabel: 'Orch: Qwen4 35B-A3B',
     modelName: 'orchestrator-qwen4-35b-a3b',
     fallbackFolderNames: ['Qwen4-35B-A3B'],
-    bpw: 'Balanced Strata Think-Once → Fast Execute',
-    maxSeqLen: 65536,
-    cacheMode: 'Q4',
+    bpw: 'Compact Strata Think-Once → Fast Execute',
+    maxSeqLen: 131072,
+    cacheMode: 'int8',
     autosplitReserve: [256],
     visionOffload: true,
-    draftMode: 'ngram',
-    hybridDraftTokens: 4,
-    estimatedVramGb: 14.8,
+    draftMode: 'mtp',
+    hybridDraftTokens: 2,
+    estimatedVramGb: 12.8,
   },
   high: {
     tier: 'high',
@@ -108,14 +114,14 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     shortLabel: 'Qwen4 35B-A3B',
     modelName: 'qwen4-35b-a3b',
     fallbackFolderNames: ['Qwen4-35B-A3B'],
-    bpw: 'Balanced Strata + PLE-Q8 + MTP + Vision',
-    maxSeqLen: 65536,
-    cacheMode: 'Q4',
+    bpw: 'Compact Strata + PLE-Q8 + MTP + Vision',
+    maxSeqLen: 131072,
+    cacheMode: 'int8',
     autosplitReserve: [256],
     visionOffload: true,
-    draftMode: 'ngram',
-    hybridDraftTokens: 4,
-    estimatedVramGb: 14.8,
+    draftMode: 'mtp',
+    hybridDraftTokens: 2,
+    estimatedVramGb: 12.8,
   },
   inkling: {
     tier: 'inkling',
@@ -133,7 +139,7 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     cacheMode: 'Q4',
     autosplitReserve: [256],
     visionOffload: true,
-    draftMode: 'ngram',
+    draftMode: 'dspark',
     hybridDraftTokens: 4,
     estimatedVramGb: 10.5,
   },
@@ -153,7 +159,7 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     cacheMode: 'Q4',
     autosplitReserve: [256],
     visionOffload: true,
-    draftMode: 'ngram',
+    draftMode: 'dspark',
     hybridDraftTokens: 4,
     estimatedVramGb: 10.5,
   },

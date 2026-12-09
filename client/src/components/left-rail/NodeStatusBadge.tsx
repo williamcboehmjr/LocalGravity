@@ -91,7 +91,7 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
               <div className="flex justify-between text-[10px] text-[#8E8E93] mb-0.5">
                 <span className="flex items-center gap-1">
                   <Cpu className="w-3 h-3" />
-                  <span>VRAM (Swift 1.5)</span>
+                  <span>VRAM (Qwen4 35B-A3B)</span>
                 </span>
                 <span className="font-mono text-[#E3E3E3]">
                   {vramUsedGb.toFixed(1)} / {vramTotalGb.toFixed(0)} GB
@@ -120,7 +120,7 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
                   <span className={`font-semibold ${brainProvider === 'google_ai_studio' ? 'text-sky-400' : 'text-emerald-400'}`}>
                     {brainProvider === 'google_ai_studio'
                       ? `Google AI Studio (${getGoogleModelOption(selectedGoogleModel).name})`
-                      : 'Swift 1.5 IQ2_XS + Vision'}
+                      : 'Qwen4 35B-A3B Compact + MTP'}
                   </span>
                   <span className="text-[#9A9A9E]">
                     {brainProvider === 'google_ai_studio' ? 'API Active' : 'VRAM Active'}

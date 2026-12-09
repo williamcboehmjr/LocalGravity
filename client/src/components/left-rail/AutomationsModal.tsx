@@ -141,7 +141,7 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
           <div className="flex items-center justify-between">
             <p className="text-[11.5px] text-[#9AA0A6]">
               Configure standing background automations executed by{' '}
-              <strong className="text-[#E8EAED]">Strata • Qwen 3.8 Flash-Next</strong>.
+              <strong className="text-[#E8EAED]">Strata • Qwen4 35B-A3B</strong>.
             </p>
             <button
               type="button"
@@ -230,7 +230,7 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
                       {item.cron}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#111214] border border-[#2C2E33] font-mono text-[10px] text-[#8AB4F8]">
-                      Qwen 3.8 Flash-Next
+                      Qwen4 35B-A3B
                     </span>
                   </div>
                   <div className="font-mono text-[11px] text-[#9AA0A6] truncate">

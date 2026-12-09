@@ -43,6 +43,8 @@ interface TelemetryState {
   lastLatencyMs?: number;
   kvBudgetTokens?: number;
   lastSwapDurationMs: number;
+  engineType?: 'strata' | 'basalt' | 'llama-server' | 'external';
+  loopEnabled?: boolean;
   tabbyConnected: boolean;
   tabbyUrl: string;
   daemonPort: number;
@@ -68,8 +70,9 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   rttLatencyMs: 2,
   activeTier: 'high',
   activeModel: 'qwen4-35b-a3b',
-  tokensPerSec: 74.2,
-  lastSwapDurationMs: 840,
+  tokensPerSec: 0,
+  kvBudgetTokens: 131072,
+  lastSwapDurationMs: 0,
   tabbyConnected: true,
   tabbyUrl: 'http://127.0.0.1:8080',
   daemonPort: 3390,
@@ -78,32 +81,32 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   sysramCache: {
     low: {
       tier: 'low',
-      modelName: 'Qwen3.5-4B-EXL3-4.0bpw',
-      state: 'warm',
-      bytesWarmed: 67108864,
-      totalBytes: 3650722201,
-      filesCount: 1,
-      throughputMBps: 2480.0,
+      modelName: 'orchestrator-qwen4-35b-a3b',
+      state: 'cold',
+      bytesWarmed: 0,
+      totalBytes: 0,
+      filesCount: 0,
+      throughputMBps: 0,
       lastWarmedAt: null,
     },
     medium: {
       tier: 'medium',
-      modelName: 'Qwen3.8-27B-EXL3-11.5GB',
-      state: 'warm',
-      bytesWarmed: 67108864,
-      totalBytes: 12301444403,
-      filesCount: 1,
-      throughputMBps: 2540.0,
+      modelName: 'orchestrator-qwen4-35b-a3b',
+      state: 'cold',
+      bytesWarmed: 0,
+      totalBytes: 0,
+      filesCount: 0,
+      throughputMBps: 0,
       lastWarmedAt: null,
     },
     high: {
       tier: 'high',
-      modelName: 'qwen3.8-flash-next-iq3_s',
+      modelName: 'qwen4-35b-a3b',
       state: 'vram_active',
-      bytesWarmed: 67108864,
-      totalBytes: 15676630630,
-      filesCount: 2,
-      throughputMBps: 2610.0,
+      bytesWarmed: 0,
+      totalBytes: 0,
+      filesCount: 0,
+      throughputMBps: 0,
       lastWarmedAt: null,
     },
     inkling: {

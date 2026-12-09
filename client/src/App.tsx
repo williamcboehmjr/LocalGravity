@@ -991,32 +991,31 @@ export const App: React.FC = () => {
 
         {/* Reconnecting / Brain Offline Recovery Banner */}
         {!isConnected && (
-          <div className="shrink-0 bg-gradient-to-r from-amber-950/90 via-amber-900/80 to-amber-950/90 border-b border-amber-600/40 px-4 py-2 flex items-center justify-between text-xs sm:text-sm text-amber-200 select-none z-20">
-            <div className="flex items-center gap-2.5 min-w-0">
-                            <ReconnectBadge secondsRemaining={reconnectCountdown} totalSeconds={3} attempt={reconnectAttempt} />
+          <div className="shrink-0 bg-gradient-to-r from-amber-950/90 via-amber-900/80 to-amber-950/90 border-b border-amber-600/40 px-3 sm:px-4 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs sm:text-sm text-amber-200 select-none z-20">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <ReconnectBadge secondsRemaining={reconnectCountdown} totalSeconds={3} attempt={reconnectAttempt} />
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping shrink-0" />
-
-              <span className="font-semibold text-amber-100">Brain is offline or restarting</span>
+              <span className="font-semibold text-amber-100 whitespace-nowrap">Brain is offline or restarting</span>
               <span className="text-amber-400/60 hidden sm:inline">•</span>
-              <span className="text-amber-300 font-mono text-[11.5px] sm:text-xs">
+              <span className="text-amber-300 font-mono text-[11px] sm:text-xs whitespace-nowrap">
                 {reconnectCountdown > 0
                   ? `Reconnecting in ${reconnectCountdown}s...`
                   : 'Probing connection...'}
-                {reconnectAttempt > 0 && ` (Attempt #${reconnectAttempt})`}
+                {reconnectAttempt > 0 && ` (#${reconnectAttempt})`}
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleManualReconnect}
-                className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium text-xs transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium text-xs transition-colors cursor-pointer whitespace-nowrap"
               >
                 Reconnect Now
               </button>
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="px-2 py-1 rounded-md text-amber-300/80 hover:text-amber-100 text-xs transition-colors"
+                className="px-2 py-1 rounded-md text-amber-300/80 hover:text-amber-100 text-xs transition-colors whitespace-nowrap"
                 title="Configure host and port"
               >
                 Settings
