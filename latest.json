@@ -1,19 +1,19 @@
 {
-  "version": "v2.3.34",
-  "notes": "v2.3.34: Qwen4 131K context & native effort levels, honest live Strata telemetry, Fast/Deep (MTP/Loop) toggle, unified Model Selector (ComfyUI folded in), mobile bottom sheets & Reconnecting banner fix, and full Swift 1.5 label cleanup.",
-  "pub_date": "2026-12-09T06:20:20.197Z",
+  "version": "v2.3.35",
+  "notes": "v2.3.35: Gemini 4 Live full-app /grill-me Voice Architect, Gemini 3.5 Transcribe & Local Whisper dictation, Nano Banana 3 & Omni 1.2 Flash video, refined 2-section Model Picker & Creative Studio routing, and live Thinking/Swarm UI visibility overhaul",
+  "pub_date": "2026-12-09T17:33:55.755Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvemRrMkZDM1RBWUNJTFRzTEV3YWtMeGYyQmdRSzk0cTAyb3pBN2Y4WHMzakJpZ1FpWXUrbHpHL2UrUVhDcHdITDcrMUhRQ210YkJBUDZScEhLZEtQcFE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzk3MDAzCWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNF94NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjM0ClhPbVd5NVVoWUg2SEFXQlFIdTBDVTlqd2R6c2ZqVEdLNEpjckFNZ0dYZEU3ZzRVRzBkaCsxTkMzdkVIWWlDaCt5UkZOODVKWFZIR0xwTlFBeWh4Y0FRPT0K",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelJpc01Nc2RSc2VtQzNwc1IzanJpQSt5TlpPT2NHQ3d5N1R6QXBMTDFmSzIwTnZuYjZhT2JnS3pidWoxdVJ4NmQreDRFV2RFRU9RYzZuSU45Mml3YWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODM3Mzc4CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNV94NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjM1CkRTUlFKMVpCME51TmVpd0JPUlVqb2Z5YnJzL0VIMlBkY1k3MjlhWjdIc25OQStIeCt0WjQ5SmpvVWt2WmtFd3A4R1V4TUNvbGFiaVZoVUFjd1VzOUJnPT0K",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.35/LocalGravity_2.3.35_x64_en-US.msi"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelNxSnpoOXphUXk0R09qa0dUMG1ZajdQN3Jjb3BjNS9XNW9XU2hiTjZaWi9neEppSWpwMHBnaEVKazBCbGRqdmxFYmRtUW4xTlVoYUdZTHMvbUNRMkE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzk3MjE5CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zNApUR09lV1ByQmJEdGRCU3JnM253dU5rUC9mY1g2Zm0yTzU3MThOQTdkYW9URm1uaER4SEt1cHo0OFFCZ1BnQWs5cnVPYURJK0cwaXBPUGwyNU5lOTlEUT09Cg==",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvemF5TC8xVlI5dHY1dGFRNXg0YW5FMXNTQkszTGJzZWw0Z291VzQvUVMwTnpYbm5pbUJaNCsrMTE1T0t5cURCdkF0b3lIS0tBSW9ka21oSUsyNzcvSEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODM3NjM0CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zNV9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zNQo3T3pMRFc4QVljUWxiZEtOakl6WUdTbkVhMTRmWFYwQkNIWGZPdE5zbWZXdkZRV25TOVhaMXJzc0ZzQ0RaSTJpNEdpZkU5a1p5MXc0QnRDVHhjVUlBZz09Cg==",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.35/LocalGravity_2.3.35_amd64.AppImage"
     },
     "android-aarch64": {
       "signature": "",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.34/LocalGravity_2.3.34_arm64.apk"
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.35/LocalGravity_2.3.35_arm64.apk"
     }
   }
 }
