@@ -34,7 +34,7 @@ export function isTauriEnvironment(): boolean {
  */
 export async function checkForAppUpdates(): Promise<UpdateInfo> {
   const isTauri = isTauriEnvironment();
-  let currentVersion = '2.3.35';
+  let currentVersion = '2.3.36';
   if (isTauri) {
     try {
       currentVersion = await getVersion();
