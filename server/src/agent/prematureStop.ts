@@ -233,7 +233,7 @@ export function detectPrematureStop(
   }
 
   // 4b. UNEXECUTED COMFYUI / IMAGE GENERATION PROMISE GUARD
-  if (userPrompt && Array.isArray(executedToolNames) && !executedToolNames.includes('comfyui')) {
+    if (userPrompt && Array.isArray(executedToolNames) && !executedToolNames.includes('comfyui') && !executedToolNames.includes('nano_banana')) {
     const promptWantsGeneration =
       /\/comfy\b/i.test(userPrompt) ||
       /\b(generate|create|make|draw|render)\b[\s\S]{0,40}\b(image|picture|photo|artwork|illustration|portrait|video|moss|h3|krea|z-image|comfy|comfyui)\b/i.test(

@@ -30,6 +30,24 @@ export const WorkbenchEditor: React.FC = () => {
   const [isDiffMode, setIsDiffMode] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const editorRef = useRef<any>(null);
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flashStatus = useCallback((msg: string, delayMs: number) => {
+    setStatusMsg(msg);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => {
+      statusTimerRef.current = null;
+      setStatusMsg('');
+    }, delayMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    };
+  }, []);
 
   const revealLineInEditor = useCallback((startLine?: number, endLine?: number) => {
     const ed = editorRef.current;
@@ -64,7 +82,9 @@ export const WorkbenchEditor: React.FC = () => {
       const detail = (ev as CustomEvent)?.detail;
       if (detail?.startLine) {
         setIsDiffMode(false);
-        setTimeout(() => {
+        if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = setTimeout(() => {
+          revealTimerRef.current = null;
           revealLineInEditor(Number(detail.startLine), detail.endLine ? Number(detail.endLine) : undefined);
           try {
             sessionStorage.removeItem('localgravity:pendingEditorReveal');
@@ -150,8 +170,7 @@ export const WorkbenchEditor: React.FC = () => {
         }),
       });
       if (res.ok) {
-        setStatusMsg('Saved');
-        setTimeout(() => setStatusMsg(''), 2000);
+        flashStatus('Saved', 2000);
       }
     } catch {}
   };
@@ -167,8 +186,7 @@ export const WorkbenchEditor: React.FC = () => {
         setCheckpoints(useArtifactStore.getState().checkpoints.filter((c) => c.id !== checkpointId));
         setActiveCheckpoint(null);
         setIsDiffMode(false);
-        setStatusMsg('Checkpoint Reverted');
-        setTimeout(() => setStatusMsg(''), 2500);
+        flashStatus('Checkpoint Reverted', 2500);
       }
     } catch {}
   };

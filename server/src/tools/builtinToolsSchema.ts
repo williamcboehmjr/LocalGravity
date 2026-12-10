@@ -294,7 +294,7 @@ export const BUILTIN_TOOLS_SCHEMA = [
     function: {
       name: 'comfyui',
       description:
-        'Generate images and videos via either local ComfyUI workflows (MOSS-Image, MiniMax H3, Krea 2) or Google Gemini API ("gemini_image" with gemini-nano-banana-2.1, "gemini_video" with gemini-omni-1.2-flash). Works seamlessly in both Strata mode and Google AI Studio API mode: in Google API mode, ComfyUI prompt enhancers run on Gemini API at zero GPU cost and Strata is not needlessly loaded/reloaded; in Strata mode, Strata enhances the prompt first, offloads GPU VRAM to 0 MB, runs ComfyUI, frees ComfyUI VRAM, and reloads Strata.',
+        'Generate and edit images/videos via either local ComfyUI workflows (MOSS-Image, MiniMax H3, Krea 2, Qwen 2.1 Image Edit) or Google Gemini API ("gemini_image" with gemini-nano-banana-3, "gemini_video" with gemini-omni-1.2-flash). Works seamlessly in both Strata mode and Google AI Studio API mode.',
       parameters: {
         type: 'object',
         properties: {
@@ -345,13 +345,95 @@ export const BUILTIN_TOOLS_SCHEMA = [
           },
           google_model: {
             type: 'string',
-            description: 'Optional Gemini model override (defaults: "gemini-nano-banana-2.1" for gemini_image, "gemini-omni-1.2-flash" for gemini_video).',
+            description: 'Optional Gemini model override (defaults: "gemini-nano-banana-3" for gemini_image, "gemini-omni-1.2-flash" for gemini_video).',
+          },
+          image_size: {
+            type: 'string',
+            enum: ['1K', '2K', '4K'],
+            description: 'Optional output resolution for Gemini image generation ("1K", "2K", or "4K").',
           },
           inspect_output: {
             type: 'boolean',
             description: 'If true, attach the generated image to the tool result for visual inspection by a vision model (e.g. Ollama Vision).',
           },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'nano_banana',
+      description:
+        'Generate, strictly edit in-place, remove backgrounds (transparent RGBA PNG), split into pixel-registered layers, vectorize to layered SVG, or upscale 1K/2K/4K/8K images and videos via Google AI Studio API (gemini-nano-banana-3 for images, gemini-omni-1.2-flash for video). Always use edit_mode="edit" when changing/modifying an existing image.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['image', 'video'],
+            description: 'Media type to generate (default: "image").',
+          },
+          prompt: {
+            type: 'string',
+            description: 'Detailed prompt describing the image, targeted in-place edit, or video.',
+          },
+          edit_mode: {
+            type: 'string',
+            enum: ['auto', 'edit', 'new', 'remove_bg', 'split_layers', 'vector_svg', 'upscale'],
+            description: 'Use "edit" for in-place modifications preserving composition, "remove_bg" for transparent RGBA PNG cutouts, "split_layers" for pixel-registered multi-layer RGBA PNGs, "vector_svg" for layered SVG, "upscale" for 4K/8K detail boost, or "new" for a fresh scene.',
+          },
+          image_size: {
+            type: 'string',
+            enum: ['1K', '2K', '4K', '8K'],
+            description: 'Output image resolution: "1K" (default), "2K", "4K", or "8K".',
+          },
+          aspect_ratio: {
+            type: 'string',
+            description: 'Optional aspect ratio (e.g. "1:1", "3:4", "4:3", "16:9", "9:16", "3:2", "2:3", "21:9").',
+          },
+          input_image: {
+            type: 'string',
+            description: 'Optional workspace path or /api/mcp-outputs/... URL for in-place editing, background removal, layer splitting, or image-to-video.',
+          },
+          mask_image: {
+            type: 'string',
+            description: 'Optional binary PNG mask path (white = edit pixels, black = freeze pixels).',
+          },
+          transparent_background: {
+            type: 'boolean',
+            description: 'Set true to output a native transparent RGBA PNG background.',
+          },
+          split_layers: {
+            type: 'boolean',
+            description: 'Set true to decompose an image into pixel-registered RGBA PNG layers.',
+          },
+          layer_count: {
+            type: 'integer',
+            description: 'Target number of layers when splitting into layers (2-6, default 4).',
+          },
+          output_svg: {
+            type: 'boolean',
+            description: 'Set true to output a layered editable SVG vector asset.',
+          },
+          hex_color: {
+            type: 'string',
+            description: 'Optional exact HEX color code (e.g. "#FF4422") for color changes.',
+          },
+          previous_interaction_id: {
+            type: 'string',
+            description: 'Optional previous Gemini interaction ID for multi-turn image editing.',
+          },
+          google_model: {
+            type: 'string',
+            description: 'Optional Gemini model override (defaults: "gemini-nano-banana-3" for image, "gemini-omni-1.2-flash" for video).',
+          },
+          search_grounding: {
+            type: 'boolean',
+            description: 'Optional: enable Google Search grounding for real-time visual references on new generations.',
+          },
+        },
+        required: ['prompt'],
       },
     },
   },

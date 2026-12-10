@@ -31,7 +31,7 @@ export const DEFAULT_CORE_TOOL_NAMES = [
   'schedule',
 ] as const;
 
-const COMFY_MEDIA_TOOLS = new Set(['comfyui', 'download_file', 'search_models']);
+const COMFY_MEDIA_TOOLS = new Set(['comfyui', 'nano_banana', 'download_file', 'search_models']);
 const VISION_DOC_BROWSER_TOOLS = new Set([
   'capture_screen',
   'inspect_window',

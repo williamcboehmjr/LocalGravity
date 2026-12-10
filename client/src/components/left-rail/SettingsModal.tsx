@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -126,6 +126,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     statusText: '',
   });
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const gpuStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleGpuStatusClear = (nextVal: string | null = null, delayMs = 2500) => {
+    if (gpuStatusTimerRef.current) clearTimeout(gpuStatusTimerRef.current);
+    gpuStatusTimerRef.current = setTimeout(() => {
+      gpuStatusTimerRef.current = null;
+      setGpuActionStatus(nextVal);
+    }, delayMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (gpuStatusTimerRef.current) clearTimeout(gpuStatusTimerRef.current);
+    };
+  }, []);
 
   const [trayStatus, setTrayStatus] = useState<{
     platform: 'windows' | 'macos' | 'linux' | 'mobile';
@@ -317,7 +332,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     } catch {
       setGpuActionStatus('Server unreachable.');
     }
-    setTimeout(() => setGpuActionStatus(null), 2500);
+    scheduleGpuStatusClear(null, 2500);
   };
 
   const handleOffloadGpu = async () => {
@@ -328,7 +343,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     } catch {
       setGpuActionStatus('Server unreachable.');
     }
-    setTimeout(() => setGpuActionStatus(null), 2500);
+    scheduleGpuStatusClear(null, 2500);
   };
 
   const handleRestartServer = async () => {
@@ -336,7 +351,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     try {
       await fetch(`${apiBaseUrl}/api/system/restart`, { method: 'POST' });
     } catch {}
-    setTimeout(() => setGpuActionStatus('Server restarted.'), 2500);
+    scheduleGpuStatusClear('Server restarted.', 2500);
   };
 
   const showGoogleSection = brainProvider === 'google_ai_studio' || showOtherEngineConfig;

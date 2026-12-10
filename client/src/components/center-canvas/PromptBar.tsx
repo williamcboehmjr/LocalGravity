@@ -336,6 +336,22 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const lastCompositionEndAtRef = useRef<number | null>(null);
   const speechRecRef = useRef<any>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const sttNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flashSttNotice = (msg: string, durationMs = 3000) => {
+    setSttNotice(msg);
+    if (sttNoticeTimerRef.current) clearTimeout(sttNoticeTimerRef.current);
+    sttNoticeTimerRef.current = setTimeout(() => {
+      sttNoticeTimerRef.current = null;
+      setSttNotice(null);
+    }, durationMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (sttNoticeTimerRef.current) clearTimeout(sttNoticeTimerRef.current);
+    };
+  }, []);
 
   // Close open popovers on outside click
   useEffect(() => {
@@ -804,8 +820,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
     if (!SpeechRec) {
-      setSttNotice('Speech recognition unavailable on this device');
-      setTimeout(() => setSttNotice(null), 3000);
+      flashSttNotice('Speech recognition unavailable on this device', 3000);
       return;
     }
 
@@ -929,13 +944,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 return;
               }
               if (data?.fallbackToBrowser) {
-                setSttNotice(data.error || 'Server STT unavailable — try Browser Speech in Settings');
-                setTimeout(() => setSttNotice(null), 3500);
+                flashSttNotice(data.error || 'Server STT unavailable — try Browser Speech in Settings', 3500);
               }
             }
           } catch {
-            setSttNotice('Transcription request failed');
-            setTimeout(() => setSttNotice(null), 3000);
+            flashSttNotice('Transcription request failed', 3000);
           } finally {
             setIsTranscribing(false);
           }

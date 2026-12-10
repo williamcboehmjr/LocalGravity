@@ -32,6 +32,7 @@ import { SessionList } from './components/left-rail/SessionList';
 import { SkillsDrawer } from './components/left-rail/SkillsDrawer';
 import { NodeStatusBadge } from './components/left-rail/NodeStatusBadge';
 import { ReconnectBadge } from './components/ReconnectBadge';
+import { HttpsTrustBanner } from './components/HttpsTrustBanner';
 import { MobileRemoteModal } from './components/left-rail/MobileRemoteModal';
 import { ChatFeed } from './components/center-canvas/ChatFeed';
 import { PromptBar } from './components/center-canvas/PromptBar';
@@ -1441,6 +1442,7 @@ export const App: React.FC = () => {
           />
         </Suspense>
       )}
+      <HttpsTrustBanner apiBaseUrl={apiBaseUrl} />
     </div>
   );
 };

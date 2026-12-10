@@ -65,6 +65,13 @@ import {
 } from './routes/comfyui.js';
 import { createAutomationStore, registerAutomationRoutes } from './routes/automations.js';
 import { startAutomationCronRunner } from './services/cronRunner.js';
+import {
+  startHttpsCompanion,
+  getActiveHttpsCompanion,
+  isLocalCertTrusted,
+  trustLocalCertOnHost,
+  type HttpsCompanionHandle,
+} from './services/httpsCompanion.js';
 import type { RouteContext } from './routes/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1108,7 +1115,7 @@ export async function createDaemonServer(options?: {
     socket.on('close', () => terminalClients.delete(socket));
   });
 
-  registerGeminiLiveRoutes({ app, db, broadcastSync, repoRoot: REPO_ROOT });
+  registerGeminiLiveRoutes({ app, db, broadcastSync, repoRoot: REPO_ROOT, harness, skills, tools, mcp });
 
   const telemetryInterval = setInterval(() => {
     if (syncClients.size === 0) return;
@@ -1156,6 +1163,49 @@ export async function createDaemonServer(options?: {
     });
   }
 
+  app.get('/api/https/status', async () => {
+    const h = getActiveHttpsCompanion();
+    if (!h) {
+      return {
+        enabled: false,
+        certTrusted: false,
+        canAutoTrust: false,
+        platform: process.platform,
+      };
+    }
+    const certTrusted = await isLocalCertTrusted();
+    return {
+      enabled: true,
+      httpsPort: h.httpsPort,
+      httpsLocalUrl: h.httpsLocalUrl,
+      httpsLanUrl: h.httpsLanUrl,
+      certTrusted,
+      canAutoTrust: process.platform === 'win32',
+      platform: process.platform,
+    };
+  });
+
+  app.post('/api/https/trust', async (_req, reply) => {
+    const h = getActiveHttpsCompanion();
+    if (!h) {
+      return reply.code(404).send({ ok: false, message: 'HTTPS companion is not active.' });
+    }
+    const result = await trustLocalCertOnHost(h.certPath);
+    return reply.code(result.ok ? 200 : 400).send(result);
+  });
+
+  app.get('/api/https/cert.crt', async (_req, reply) => {
+    const h = getActiveHttpsCompanion();
+    if (!h || !fs.existsSync(h.certPath)) {
+      return reply.code(404).send({ error: 'Certificate not available' });
+    }
+    const pem = fs.readFileSync(h.certPath, 'utf-8');
+    reply
+      .header('Content-Type', 'application/x-x509-ca-cert')
+      .header('Content-Disposition', 'attachment; filename="LocalGravity-LAN.crt"')
+      .send(pem);
+  });
+
   return { app, ports, db, tabby, mcp, skills, terminal, tools, harness, broadcastSync };
 }
 
@@ -1163,6 +1213,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
   createDaemonServer()
     .then(async (ctx) => {
       let shuttingDown = false;
+      let httpsHandle: HttpsCompanionHandle | null = null;
       const gracefulExit = async (signal: string) => {
         if (shuttingDown) return;
         shuttingDown = true;
@@ -1173,6 +1224,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
           ctx.terminal.dispose();
           ComfyCompanionManager.getInstance().stopCpuServer();
           stopManagedOllamaServer();
+          if (httpsHandle) await httpsHandle.close();
           await ctx.app.close();
           ctx.db.close();
         } catch {}
@@ -1182,10 +1234,24 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
       process.once('SIGTERM', () => void gracefulExit('SIGTERM'));
 
       await ctx.app.listen({ port: ctx.ports.daemonPort, host: ctx.ports.daemonHost });
+      try {
+        httpsHandle = await startHttpsCompanion({
+          repoRoot: REPO_ROOT,
+          targetHttpPort: ctx.ports.daemonPort,
+          host: ctx.ports.daemonHost,
+          preferredHttpsPort: 3443,
+        });
+      } catch (httpsErr: any) {
+        console.warn(`[CentralBrain] HTTPS companion skipped: ${httpsErr?.message || httpsErr}`);
+      }
       console.log('==============================================================');
       console.log('🚀 LocalGravity 2.0 Fastify Headless Core Daemon Active');
       console.log(`   Local Desktop URL : ${ctx.ports.localUrl}`);
       console.log(`   LAN / Remote URL  : ${ctx.ports.lanUrl}`);
+      if (httpsHandle) {
+        console.log(`   HTTPS Local URL   : ${httpsHandle.httpsLocalUrl}`);
+        console.log(`   HTTPS LAN URL     : ${httpsHandle.httpsLanUrl} (Self-Signed SAN Cert)`);
+      }
       console.log(`   WebSocket Sync    : ${ctx.ports.wsSyncUrl}`);
       console.log(`   TabbyAPI Endpoint : ${ctx.ports.tabbyBaseUrl} (Q4 KV, N-gram x4)`);
       console.log(`   Client AppData    : ${getClientAppDataDir()}`);

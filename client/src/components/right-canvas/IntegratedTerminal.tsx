@@ -52,7 +52,7 @@ export const IntegratedTerminal: React.FC = () => {
       } catch {}
     };
 
-    setTimeout(sendTerminalResize, 50);
+    const initResizeTimer = setTimeout(sendTerminalResize, 50);
 
     const connectWs = () => {
       if (isDisposed) return;
@@ -117,6 +117,7 @@ export const IntegratedTerminal: React.FC = () => {
 
     return () => {
       isDisposed = true;
+      clearTimeout(initResizeTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ro?.disconnect();
       window.removeEventListener('resize', sendTerminalResize);

@@ -13,6 +13,7 @@ import * as scheduleTimer from './scheduleTimer.js';
 import * as invokeSubagent from './invokeSubagent.js';
 import * as writeArtifact from './writeArtifact.js';
 import * as comfyui from './comfyui.js';
+import { nanoBanana } from './nanoBanana.js';
 import * as runCodeBatch from './runCodeBatch.js';
 import * as reloadHarness from './reloadHarness.js';
 import * as renderUi from './renderUi.js';
@@ -42,6 +43,7 @@ export const HANDLER_REGISTRY: Record<string, BuiltinToolHandler> = {
   [invokeSubagent.name]: invokeSubagent.execute,
   [writeArtifact.name]: writeArtifact.execute,
   [comfyui.name]: comfyui.execute,
+  [nanoBanana.name]: nanoBanana.execute,
   [runCodeBatch.name]: runCodeBatch.execute,
   [reloadHarness.name]: reloadHarness.execute,
   [renderUi.name]: renderUi.execute,

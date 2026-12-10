@@ -5,16 +5,32 @@ import {
   PhoneOff,
   Flame,
   Sparkles,
-  Captions,
   X,
-  Volume2,
   Send,
   FileCode2,
   ArrowRight,
   Zap,
-  Loader2,
   AlertCircle,
+  SlidersHorizontal,
+  MessageSquare,
+  AudioLines,
+  UserRound,
+  PanelRightOpen,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
+import {
+  LiveVisualCanvas,
+  type LiveVisualStyle,
+  type AvatarGender,
+  type LiveAvatarRigCommand,
+} from './LiveVisualCanvas';
+import {
+  LiveArtifactStage,
+  type LiveArtifactItem,
+  type LiveImageLayer,
+  type LiveLayerCommand,
+} from './LiveArtifactStage';
 
 export interface LiveTranscriptEntry {
   id: string;
@@ -46,14 +62,9 @@ const LIVE_MODELS = [
 const LIVE_VOICES = ['Aoede', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
 
 const GRILL_STARTER_PROMPTS = [
-  'Grill me on a refactor idea for this project',
-  'What looks like the biggest coupling or tech debt in this codebase?',
-  'Help me brainstorm a new feature architecture from existing code',
-];
-
-const GENERAL_STARTER_PROMPTS = [
-  'Walk me through what this workspace does',
-  'Let us brainstorm a quick idea together',
+  'Grill me on a refactor idea',
+  'Find the biggest tech debt here',
+  'Brainstorm a new feature',
 ];
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -102,45 +113,88 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
   const [mode, setMode] = useState<LiveMode>(
     () => (localStorage.getItem('lg_live_mode') === 'general' ? 'general' : 'grill_me')
   );
+  const [visualStyle, setVisualStyle] = useState<LiveVisualStyle>(
+    () => (localStorage.getItem('lg_live_visual') === 'aura' ? 'aura' : 'persona')
+  );
+  const [avatarGenderPref, setAvatarGenderPref] = useState<'auto' | AvatarGender>(() => {
+    const saved = localStorage.getItem('lg_live_avatar_gender');
+    return saved === 'female' || saved === 'male' ? saved : 'auto';
+  });
+  const [lastAvatarRigCommand, setLastAvatarRigCommand] = useState<LiveAvatarRigCommand | null>(null);
 
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [activeModelName, setActiveModelName] = useState<string>(liveModel);
   const [activeProjectName, setActiveProjectName] = useState<string>(projectName || 'Workspace');
   const [isMuted, setIsMuted] = useState(false);
-  const [showCaptions, setShowCaptions] = useState(true);
   const [syncToChat, setSyncToChat] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showNoteInput, setShowNoteInput] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [entries, setEntries] = useState<LiveTranscriptEntry[]>([]);
-  const [liveThought, setLiveThought] = useState<string>('');
+  const [hasEntries, setHasEntries] = useState(false);
   const [toolActivity, setToolActivity] = useState<{
     name: string;
     status: 'running' | 'done';
     summary?: string;
   } | null>(null);
   const [textDraft, setTextDraft] = useState('');
-  const [inputLevel, setInputLevel] = useState(0);
-  const [outputLevel, setOutputLevel] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [artifacts, setArtifacts] = useState<LiveArtifactItem[]>([]);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [isArtifactVisible, setIsArtifactVisible] = useState(false);
+  const [lastLayerCommand, setLastLayerCommand] = useState<LiveLayerCommand | null>(null);
 
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
 
-  const entriesRef = useRef(entries);
-  entriesRef.current = entries;
+  // Silently accumulate call transcript without rendering on screen until End Call
+  const entriesRef = useRef<LiveTranscriptEntry[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const captureCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+
   const playCtxRef = useRef<AudioContext | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
-  const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const [isFullscreen, setIsFullscreen] = useState(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore if browser/webview blocks fullscreen
+    }
+  }, []);
 
   useEffect(() => {
     if (projectName) setActiveProjectName(projectName);
   }, [projectName]);
+
+  // Clear stale tool pill shortly after completion so screen stays airy
+  useEffect(() => {
+    if (!toolActivity || toolActivity.status !== 'done') return;
+    const timer = setTimeout(() => {
+      setToolActivity((cur) => (cur?.status === 'done' ? null : cur));
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, [toolActivity]);
 
   const stopAllPlayback = useCallback(() => {
     for (const src of activeSourcesRef.current) {
@@ -153,40 +207,48 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     }
     activeSourcesRef.current.clear();
     nextPlayTimeRef.current = 0;
-    setOutputLevel(0);
   }, []);
 
-  const ensurePlaybackContext = useCallback((sampleRate = 24000): AudioContext | null => {
-    if (playCtxRef.current && playCtxRef.current.state !== 'closed') {
-      if (playCtxRef.current.state === 'suspended') {
-        void playCtxRef.current.resume().catch(() => {});
+  const ensurePlaybackPipeline = useCallback(
+    (sampleRate = 24000): { ctx: AudioContext; destination: AudioNode } | null => {
+      if (playCtxRef.current && playCtxRef.current.state !== 'closed') {
+        if (playCtxRef.current.state === 'suspended') {
+          void playCtxRef.current.resume().catch(() => {});
+        }
+        if (outputAnalyserRef.current) {
+          return { ctx: playCtxRef.current, destination: outputAnalyserRef.current };
+        }
       }
-      return playCtxRef.current;
-    }
-    try {
-      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-      const ctx = new Ctx({ sampleRate });
-      playCtxRef.current = ctx;
-      nextPlayTimeRef.current = 0;
-      return ctx;
-    } catch {
       try {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-        const ctx = new Ctx();
+        let ctx: AudioContext;
+        try {
+          ctx = new Ctx({ sampleRate });
+        } catch {
+          ctx = new Ctx();
+        }
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.68;
+        analyser.connect(ctx.destination);
+
         playCtxRef.current = ctx;
+        outputAnalyserRef.current = analyser;
         nextPlayTimeRef.current = 0;
-        return ctx;
+        return { ctx, destination: analyser };
       } catch {
         return null;
       }
-    }
-  }, []);
+    },
+    []
+  );
 
   const enqueuePcmAudio = useCallback(
     (base64Data: string, mimeType?: string) => {
       const sampleRate = parseSampleRateFromMime(mimeType);
-      const ctx = ensurePlaybackContext(sampleRate);
-      if (!ctx) return;
+      const pipeline = ensurePlaybackPipeline(sampleRate);
+      if (!pipeline) return;
+      const { ctx, destination } = pipeline;
 
       const bytes = base64ToUint8Array(base64Data);
       const sampleCount = Math.floor(bytes.byteLength / 2);
@@ -194,14 +256,9 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
 
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const float32 = new Float32Array(sampleCount);
-      let sumSq = 0;
       for (let i = 0; i < sampleCount; i++) {
-        const s = view.getInt16(i * 2, true) / 32768;
-        float32[i] = s;
-        sumSq += s * s;
+        float32[i] = view.getInt16(i * 2, true) / 32768;
       }
-      const rms = Math.min(1, Math.sqrt(sumSq / sampleCount) * 4);
-      setOutputLevel(rms);
       setStatus('speaking');
 
       const buf = ctx.createBuffer(1, sampleCount, sampleRate);
@@ -209,7 +266,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
 
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(ctx.destination);
+      src.connect(destination);
 
       const startAt = Math.max(ctx.currentTime + 0.015, nextPlayTimeRef.current);
       nextPlayTimeRef.current = startAt + buf.duration;
@@ -218,7 +275,6 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       src.onended = () => {
         activeSourcesRef.current.delete(src);
         if (activeSourcesRef.current.size === 0) {
-          setOutputLevel(0);
           setStatus((prev) => (prev === 'speaking' ? 'listening' : prev));
         }
       };
@@ -229,40 +285,42 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
         activeSourcesRef.current.delete(src);
       }
     },
-    [ensurePlaybackContext]
+    [ensurePlaybackPipeline]
   );
 
   const appendTranscriptDelta = useCallback(
     (role: 'user' | 'assistant', text: string, finished?: boolean) => {
-      const clean = text;
-      if (!clean) return;
-      setEntries((prev) => {
-        const next = [...prev];
-        const last = next[next.length - 1];
-        if (last && last.role === role && !last.final) {
-          next[next.length - 1] = {
-            ...last,
-            text: `${last.text}${clean}`,
-            final: Boolean(finished),
-          };
-          return next;
-        }
-        return [
-          ...next,
-          {
-            id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            role,
-            text: clean.trimStart(),
-            final: Boolean(finished),
-          },
-        ];
-      });
+      if (!text) return;
+      const list = entriesRef.current;
+      const last = list[list.length - 1];
+      if (last && last.role === role && !last.final) {
+        last.text = `${last.text}${text}`;
+        last.final = Boolean(finished);
+      } else {
+        list.push({
+          id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role,
+          text: text.trimStart(),
+          final: Boolean(finished),
+        });
+      }
+      setHasEntries((prev) => (prev ? prev : list.length > 0));
     },
     []
   );
 
+  const finalizeLastTranscript = useCallback(() => {
+    const list = entriesRef.current;
+    if (list.length > 0) {
+      list[list.length - 1].final = true;
+    }
+  }, []);
+
   const cleanupMediaAndSocket = useCallback(() => {
     stopAllPlayback();
+
+    inputAnalyserRef.current = null;
+    outputAnalyserRef.current = null;
 
     if (processorRef.current) {
       try {
@@ -293,8 +351,6 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       } catch {}
       wsRef.current = null;
     }
-    setInputLevel(0);
-    setOutputLevel(0);
   }, [stopAllPlayback]);
 
   useEffect(() => {
@@ -304,25 +360,48 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     setStatus('connecting');
     setErrorMsg(null);
     setFallbackNotice(null);
-    setLiveThought('');
     setToolActivity(null);
     setActiveModelName(liveModel);
 
     const startLiveSession = async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-          },
-        });
+        let stream: MediaStream | null = null;
+        const hasMediaDevices =
+          typeof navigator !== 'undefined' &&
+          Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+
+        if (hasMediaDevices) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+                channelCount: 1,
+              },
+            });
+          } catch (micErr: any) {
+            if (!cancelled) {
+              setFallbackNotice(
+                micErr?.message?.includes('Permission') || micErr?.name === 'NotAllowedError'
+                  ? 'Microphone permission blocked — using playback + text notes mode.'
+                  : `Microphone unavailable (${micErr?.message || 'no input device'}) — using playback + text notes mode.`
+              );
+            }
+          }
+        } else if (!cancelled) {
+          setFallbackNotice(
+            'Mic requires localhost, HTTPS, or desktop app — voice playback & text notes remain active.'
+          );
+        }
+
         if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
+          if (stream) stream.getTracks().forEach((t) => t.stop());
           return;
         }
-        micStreamRef.current = stream;
+        if (stream) {
+          micStreamRef.current = stream;
+        }
 
         const baseWs = apiBaseUrl.replace(/^http/i, 'ws').replace(/\/+$/, '');
         const qs = new URLSearchParams({
@@ -365,11 +444,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
             case 'LIVE_INTERRUPTED':
               stopAllPlayback();
               setStatus('listening');
-              setEntries((prev) =>
-                prev.map((e, idx) =>
-                  idx === prev.length - 1 ? { ...e, final: true } : e
-                )
-              );
+              finalizeLastTranscript();
               break;
             case 'LIVE_AUDIO':
               if (msg.data) {
@@ -378,9 +453,6 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
               break;
             case 'LIVE_THOUGHT':
               setStatus((prev) => (prev === 'speaking' ? prev : 'thinking'));
-              if (msg.text) {
-                setLiveThought((prev) => `${prev}${msg.text}`.slice(-500));
-              }
               break;
             case 'LIVE_INPUT_TRANSCRIPT':
               if (msg.text) {
@@ -399,13 +471,63 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
                 summary: msg.summary,
               });
               break;
+            case 'LIVE_ARTIFACT':
+              if (msg.artifact && typeof msg.artifact === 'object') {
+                const rawArt = msg.artifact;
+                const normalizedLayers: LiveImageLayer[] | undefined = Array.isArray(rawArt.layers)
+                  ? rawArt.layers.map((l: any, idx: number) => ({
+                      id: String(l.id || `layer-${idx}`),
+                      index: Number(l.index ?? idx),
+                      name: String(l.name || `Layer ${idx}`),
+                      apiUrl: String(l.apiUrl),
+                      visible: l.visible !== false,
+                      opacity: typeof l.opacity === 'number' ? l.opacity : 1,
+                      x: typeof l.x === 'number' ? l.x : 0,
+                      y: typeof l.y === 'number' ? l.y : 0,
+                      scale: typeof l.scale === 'number' ? l.scale : 1,
+                    }))
+                  : undefined;
+                const incoming: LiveArtifactItem = {
+                  ...rawArt,
+                  ...(normalizedLayers ? { layers: normalizedLayers } : {}),
+                };
+                setArtifacts((prev) => [
+                  incoming,
+                  ...prev.filter((a) => a.id !== incoming.id),
+                ]);
+                setActiveArtifactId(incoming.id);
+                setIsArtifactVisible(true);
+                setLastAvatarRigCommand({
+                  id: `art-look-${Date.now()}`,
+                  gesture: 'look_at_artifact',
+                });
+              }
+              break;
+            case 'LIVE_AVATAR_RIG':
+              if (msg.rig && typeof msg.rig === 'object') {
+                const rig = msg.rig as LiveAvatarRigCommand;
+                setLastAvatarRigCommand(rig);
+                if (
+                  rig.personaGender === 'auto' ||
+                  rig.personaGender === 'female' ||
+                  rig.personaGender === 'male'
+                ) {
+                  setAvatarGenderPref(rig.personaGender);
+                  localStorage.setItem('lg_live_avatar_gender', rig.personaGender);
+                }
+              }
+              break;
+            case 'LIVE_LAYER_COMMAND':
+              if (msg.command && typeof msg.command === 'object') {
+                setLastLayerCommand(msg.command as LiveLayerCommand);
+                setIsArtifactVisible(true);
+              }
+              break;
+            case 'LIVE_ARTIFACT_DISMISS':
+              setIsArtifactVisible(false);
+              break;
             case 'LIVE_TURN_COMPLETE':
-              setLiveThought('');
-              setEntries((prev) =>
-                prev.map((e, idx) =>
-                  idx === prev.length - 1 ? { ...e, final: true } : e
-                )
-              );
+              finalizeLastTranscript();
               if (activeSourcesRef.current.size === 0) {
                 setStatus('listening');
               }
@@ -429,69 +551,65 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
           }
         };
 
-        // Start 16 kHz PCM16 capture pipeline
-        const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-        const captureCtx = new Ctx();
-        captureCtxRef.current = captureCtx;
-        if (captureCtx.state === 'suspended') {
-          await captureCtx.resume().catch(() => {});
+        // Start 16 kHz PCM16 capture pipeline + live AnalyserNode when mic stream is available
+        if (stream) {
+          const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+          const captureCtx = new Ctx();
+          captureCtxRef.current = captureCtx;
+          if (captureCtx.state === 'suspended') {
+            await captureCtx.resume().catch(() => {});
+          }
+
+          const source = captureCtx.createMediaStreamSource(stream);
+          const analyser = captureCtx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
+          source.connect(analyser);
+          inputAnalyserRef.current = analyser;
+
+          const processor = captureCtx.createScriptProcessor(4096, 1, 1);
+          const zeroGain = captureCtx.createGain();
+          zeroGain.gain.value = 0;
+
+          const inputSampleRate = captureCtx.sampleRate || 48000;
+          const targetRate = 16000;
+          const ratio = inputSampleRate / targetRate;
+
+          processor.onaudioprocess = (event) => {
+            if (cancelled || isMutedRef.current) return;
+            const sock = wsRef.current;
+            if (!sock || sock.readyState !== WebSocket.OPEN) return;
+
+            const input = event.inputBuffer.getChannelData(0);
+            const outLen = Math.max(1, Math.floor(input.length / ratio));
+            const pcm = new Int16Array(outLen);
+            for (let i = 0; i < outLen; i++) {
+              const idx = Math.min(input.length - 1, Math.floor(i * ratio));
+              const s = Math.max(-1, Math.min(1, input[idx]));
+              pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+            }
+
+            const b64 = bytesToBase64(new Uint8Array(pcm.buffer));
+            try {
+              sock.send(
+                JSON.stringify({
+                  type: 'AUDIO_CHUNK',
+                  data: b64,
+                  mimeType: 'audio/pcm;rate=16000',
+                })
+              );
+            } catch {}
+          };
+
+          source.connect(processor);
+          processor.connect(zeroGain);
+          zeroGain.connect(captureCtx.destination);
+          processorRef.current = processor;
         }
-
-        const source = captureCtx.createMediaStreamSource(stream);
-        const processor = captureCtx.createScriptProcessor(4096, 1, 1);
-        const zeroGain = captureCtx.createGain();
-        zeroGain.gain.value = 0;
-
-        const inputSampleRate = captureCtx.sampleRate || 48000;
-        const targetRate = 16000;
-        const ratio = inputSampleRate / targetRate;
-
-        processor.onaudioprocess = (event) => {
-          if (cancelled || isMutedRef.current) {
-            setInputLevel(0);
-            return;
-          }
-          const sock = wsRef.current;
-          if (!sock || sock.readyState !== WebSocket.OPEN) return;
-
-          const input = event.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-          const rms = Math.min(1, Math.sqrt(sumSq / input.length) * 5);
-          setInputLevel(rms);
-
-          const outLen = Math.max(1, Math.floor(input.length / ratio));
-          const pcm = new Int16Array(outLen);
-          for (let i = 0; i < outLen; i++) {
-            const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-            const s = Math.max(-1, Math.min(1, input[idx]));
-            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-          }
-
-          const b64 = bytesToBase64(new Uint8Array(pcm.buffer));
-          try {
-            sock.send(
-              JSON.stringify({
-                type: 'AUDIO_CHUNK',
-                data: b64,
-                mimeType: 'audio/pcm;rate=16000',
-              })
-            );
-          } catch {}
-        };
-
-        source.connect(processor);
-        processor.connect(zeroGain);
-        zeroGain.connect(captureCtx.destination);
-        processorRef.current = processor;
       } catch (err: any) {
         if (!cancelled) {
           setStatus('error');
-          setErrorMsg(
-            err?.message?.includes('Permission') || err?.name === 'NotAllowedError'
-              ? 'Microphone permission denied. Allow mic access to use Go Live.'
-              : err?.message || 'Unable to start microphone for Go Live.'
-          );
+          setErrorMsg(err?.message || 'Unable to connect to Gemini Live session.');
         }
       }
     };
@@ -513,14 +631,9 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     appendTranscriptDelta,
     cleanupMediaAndSocket,
     enqueuePcmAudio,
+    finalizeLastTranscript,
     stopAllPlayback,
   ]);
-
-  useEffect(() => {
-    if (transcriptScrollRef.current) {
-      transcriptScrollRef.current.scrollTop = transcriptScrollRef.current.scrollHeight;
-    }
-  }, [entries]);
 
   const syncEntriesToServer = useCallback(async () => {
     const valid = entriesRef.current
@@ -548,7 +661,13 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
   const handleCloseLive = useCallback(async () => {
     cleanupMediaAndSocket();
     await syncEntriesToServer();
-    setEntries([]);
+    entriesRef.current = [];
+    setHasEntries(false);
+    setArtifacts([]);
+    setActiveArtifactId(null);
+    setIsArtifactVisible(false);
+    setShowSettings(false);
+    setShowNoteInput(false);
     onClose();
   }, [cleanupMediaAndSocket, onClose, syncEntriesToServer]);
 
@@ -559,7 +678,13 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       .join('\n\n');
     cleanupMediaAndSocket();
     await syncEntriesToServer();
-    setEntries([]);
+    entriesRef.current = [];
+    setHasEntries(false);
+    setArtifacts([]);
+    setActiveArtifactId(null);
+    setIsArtifactVisible(false);
+    setShowSettings(false);
+    setShowNoteInput(false);
     onClose();
     if (snapshot && onHandoffToChat) {
       onHandoffToChat(
@@ -577,6 +702,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     appendTranscriptDelta('user', clean, true);
     sock.send(JSON.stringify({ type: 'TEXT_TURN', text: clean }));
     setTextDraft('');
+    setShowNoteInput(false);
   };
 
   useEffect(() => {
@@ -584,7 +710,11 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        void handleCloseLive();
+        if (showSettings) {
+          setShowSettings(false);
+        } else {
+          void handleCloseLive();
+        }
       } else if (
         e.code === 'Space' &&
         document.activeElement?.tagName !== 'INPUT' &&
@@ -600,63 +730,105 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCloseLive, isOpen, status, stopAllPlayback]);
+  }, [handleCloseLive, isOpen, showSettings, status, stopAllPlayback]);
 
   if (!isOpen) return null;
 
-  const orbIntensity =
-    status === 'speaking'
-      ? 1 + outputLevel * 0.35
-      : status === 'listening'
-        ? 1 + inputLevel * 0.28
-        : 1;
+  const resolvedAvatarGender: AvatarGender =
+    avatarGenderPref === 'auto'
+      ? ['Puck', 'Charon', 'Fenrir'].includes(voice)
+        ? 'male'
+        : 'female'
+      : avatarGenderPref;
 
-  const starterChips =
-    mode === 'grill_me' ? GRILL_STARTER_PROMPTS : GENERAL_STARTER_PROMPTS;
+  const statusText =
+    status === 'connecting'
+      ? `CONNECTING // ${activeModelName.toUpperCase()}`
+      : status === 'speaking'
+        ? 'VOICE ACTIVE // CONSTELLATION RESONANCE'
+        : status === 'thinking'
+          ? 'SYNTHESIZING // PROCESSING CONTEXT'
+          : status === 'error'
+            ? 'LINK INTERRUPTED // CHECK API KEY'
+            : isMuted
+              ? 'MIC MUTED // STANDBY'
+              : mode === 'grill_me'
+                ? 'LISTENING // PROCESSING AUDIO HARMONICS (/GRILL-ME)'
+                : 'LISTENING // PROCESSING AUDIO HARMONICS';
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-[#0B0C10]/98 backdrop-blur-2xl text-[#E8EAED] flex flex-col select-none"
+      className="fixed inset-0 z-[100] bg-[#040811] text-[#E8EAED] overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Gemini Live Voice Architect"
+      aria-label="Gemini Live Voice Takeover"
     >
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5 border-b border-[#22242A] bg-[#101115]/90">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Full-Bleed 60fps Audio-Reactive Visual Stage */}
+      <LiveVisualCanvas
+        visualStyle={visualStyle}
+        status={status}
+        mode={mode}
+        isMuted={isMuted}
+        splitActive={isArtifactVisible}
+        avatarGender={resolvedAvatarGender}
+        avatarRigCommand={lastAvatarRigCommand}
+        inputAnalyserRef={inputAnalyserRef}
+        outputAnalyserRef={outputAnalyserRef}
+      />
+
+      {/* Slide-In Split-Screen Artifact Stage */}
+      <LiveArtifactStage
+        artifacts={artifacts}
+        activeId={activeArtifactId}
+        isVisible={isArtifactVisible}
+        apiBaseUrl={apiBaseUrl}
+        threadId={threadId}
+        lastLayerCommand={lastLayerCommand}
+        onSelect={(id) => {
+          setActiveArtifactId(id);
+          setIsArtifactVisible(true);
+        }}
+        onClose={() => setIsArtifactVisible(false)}
+        onUpdateArtifact={(id, patch) => {
+          setArtifacts((prev) =>
+            prev.map((a) =>
+              a.id === id ? { ...a, ...patch, updatedAt: Date.now() } : a
+            )
+          );
+        }}
+      />
+
+      {/* Floating Minimal Top Bar */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-6 pt-4 pointer-events-none">
+        {/* Top-left floating pill */}
+        <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#101218]/65 backdrop-blur-xl border border-white/10 shadow-lg">
           <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+            className={`w-2 h-2 rounded-full shrink-0 ${
               status === 'speaking'
                 ? 'bg-emerald-400 animate-pulse'
                 : status === 'listening'
-                  ? 'bg-[#8AB4F8] animate-pulse'
-                  : status === 'connecting' || status === 'thinking'
+                  ? mode === 'grill_me'
                     ? 'bg-amber-400 animate-pulse'
+                    : 'bg-[#8AB4F8] animate-pulse'
+                  : status === 'connecting' || status === 'thinking'
+                    ? 'bg-violet-400 animate-pulse'
                     : status === 'error'
                       ? 'bg-rose-500'
-                      : 'bg-[#5F6368]'
+                      : 'bg-zinc-500'
             }`}
           />
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-semibold text-sm tracking-tight text-white">Go Live</span>
-            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[#1A1B20] border border-[#2C2E36] text-[#9AA0A6] truncate max-w-[180px]">
-              <FileCode2 className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-              <span className="truncate">{activeProjectName}</span>
-            </span>
-          </div>
 
-          {/* Mode Toggle: /grill-me vs General */}
-          <div className="flex items-center p-0.5 rounded-lg bg-[#17181C] border border-[#272932]">
+          <div className="flex items-center p-0.5 rounded-full bg-black/35 border border-white/5">
             <button
               type="button"
               onClick={() => {
                 setMode('grill_me');
                 localStorage.setItem('lg_live_mode', 'grill_me');
               }}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                 mode === 'grill_me'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                  : 'text-[#8E8E93] hover:text-[#E8EAED]'
+                  ? 'bg-amber-500/25 text-amber-200'
+                  : 'text-zinc-400 hover:text-white'
               }`}
               title="Brainstorm refactors & challenge design decisions against real code"
             >
@@ -669,10 +841,10 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
                 setMode('general');
                 localStorage.setItem('lg_live_mode', 'general');
               }}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                 mode === 'general'
-                  ? 'bg-[#8AB4F8]/20 text-[#8AB4F8] border border-[#8AB4F8]/30'
-                  : 'text-[#8E8E93] hover:text-[#E8EAED]'
+                  ? 'bg-[#8AB4F8]/25 text-[#C5DCFF]'
+                  : 'text-zinc-400 hover:text-white'
               }`}
               title="General conversational voice assistant"
             >
@@ -680,326 +852,331 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
               <span>General</span>
             </button>
           </div>
+
+          <span className="hidden sm:inline-flex items-center gap-1 pl-1 pr-1.5 text-[11px] text-zinc-300 max-w-[170px] truncate">
+            <FileCode2 className="w-3 h-3 text-[#8AB4F8] shrink-0" />
+            <span className="truncate">{activeProjectName}</span>
+          </span>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <select
-            value={liveModel}
-            onChange={(e) => {
-              const val = e.target.value;
-              setLiveModel(val);
-              localStorage.setItem('lg_live_model', val);
-            }}
-            className="bg-[#17181C] border border-[#2A2C34] rounded-lg px-2.5 py-1 text-xs text-[#E8EAED] outline-none cursor-pointer"
-            title="Live API Model"
-          >
-            {LIVE_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+        {/* Top-right floating controls */}
+        <div className="pointer-events-auto relative flex items-center gap-2">
+          {artifacts.length > 0 && !isArtifactVisible && (
+            <button
+              type="button"
+              onClick={() => setIsArtifactVisible(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1B2638]/85 hover:bg-[#23324A] backdrop-blur-xl border border-[#8AB4F8]/35 text-[11px] font-medium text-[#B4D0FC] transition-colors cursor-pointer shadow-lg"
+              title="Re-open Live Artifact Stage"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5" />
+              <span>Artifacts ({artifacts.length})</span>
+            </button>
+          )}
 
-          <select
-            value={voice}
-            onChange={(e) => {
-              const val = e.target.value;
-              setVoice(val);
-              localStorage.setItem('lg_live_voice', val);
-            }}
-            className="bg-[#17181C] border border-[#2A2C34] rounded-lg px-2 py-1 text-xs text-[#E8EAED] outline-none cursor-pointer"
-            title="Gemini Voice"
-          >
-            {LIVE_VOICES.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
+          {/* Visual style switcher: Aura vs Holo Persona */}
+          <div className="flex items-center p-0.5 rounded-full bg-[#101218]/65 backdrop-blur-xl border border-white/10 shadow-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setVisualStyle('aura');
+                localStorage.setItem('lg_live_visual', 'aura');
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                visualStyle === 'aura'
+                  ? 'bg-white/15 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+              title="Liquid Sound-Reactive Aura"
+            >
+              <AudioLines className="w-3 h-3" />
+              <span className="hidden sm:inline">Aura</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVisualStyle('persona');
+                localStorage.setItem('lg_live_visual', 'persona');
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                visualStyle === 'persona'
+                  ? 'bg-white/15 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+              title="Holographic Talking Companion"
+            >
+              <UserRound className="w-3 h-3" />
+              <span className="hidden sm:inline">Persona</span>
+            </button>
+          </div>
 
           <button
             type="button"
-            onClick={() => setShowCaptions((v) => !v)}
-            className={`p-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
-              showCaptions
-                ? 'bg-[#1D2430] border-[#8AB4F8]/40 text-[#8AB4F8]'
-                : 'bg-[#17181C] border-[#2A2C34] text-[#8E8E93] hover:text-white'
+            onClick={() => setShowSettings((v) => !v)}
+            className={`p-2 rounded-full backdrop-blur-xl border transition-colors cursor-pointer shadow-lg ${
+              showSettings
+                ? 'bg-white/15 border-white/25 text-white'
+                : 'bg-[#101218]/65 border-white/10 text-zinc-300 hover:text-white hover:bg-[#1A1D26]/80'
             }`}
-            title="Toggle Live Captions"
+            title="Live Model, Voice & Sync Settings"
           >
-            <Captions className="w-4 h-4" />
+            <SlidersHorizontal className="w-4 h-4" />
           </button>
-
-          {threadId && (
-            <label
-              className="hidden md:flex items-center gap-1.5 text-[11.5px] text-[#9AA0A6] px-2 py-1 rounded-lg bg-[#17181C] border border-[#2A2C34] cursor-pointer"
-              title="Automatically save this voice brainstorm back to the chat thread when ending"
-            >
-              <input
-                type="checkbox"
-                checked={syncToChat}
-                onChange={(e) => setSyncToChat(e.target.checked)}
-                className="accent-[#8AB4F8]"
-              />
-              <span>Sync to chat</span>
-            </label>
-          )}
 
           <button
             type="button"
             onClick={() => void handleCloseLive()}
-            className="p-1.5 rounded-lg text-[#9AA0A6] hover:text-white hover:bg-[#1E2026] transition-colors cursor-pointer"
-            title="Close Live Mode (Esc)"
+            className="p-2 rounded-full bg-[#101218]/65 backdrop-blur-xl border border-white/10 text-zinc-300 hover:text-white hover:bg-[#1A1D26]/80 transition-colors cursor-pointer shadow-lg"
+            title="End & Save to Chat (Esc)"
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      </header>
 
-      {/* Banners */}
-      {fallbackNotice && (
-        <div className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 text-xs text-center">
-          {fallbackNotice}
-        </div>
-      )}
-      {errorMsg && (
-        <div className="px-4 py-2 bg-rose-500/10 border-b border-rose-500/25 text-rose-300 text-xs flex items-center justify-center gap-2">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+          {/* Compact Floating Settings Popover */}
+          {showSettings && (
+            <div className="absolute right-0 top-12 w-72 rounded-2xl bg-[#11131A]/95 backdrop-blur-2xl border border-white/12 p-4 shadow-2xl space-y-3 z-30">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-400">
+                  Gemini Live Model
+                </label>
+                <select
+                  value={liveModel}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setLiveModel(val);
+                    localStorage.setItem('lg_live_model', val);
+                  }}
+                  className="w-full bg-black/50 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {LIVE_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-      {/* Center Stage: Voice Orb + Codebase Activity + Captions */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-between px-4 sm:px-8 py-5 overflow-hidden max-w-4xl w-full mx-auto">
-        <div className="flex flex-col items-center gap-3 shrink-0 pt-2">
-          {/* Reactive Orb */}
-          <div className="relative flex items-center justify-center w-36 h-36 sm:w-44 sm:h-44">
-            <div
-              style={{
-                transform: `scale(${orbIntensity.toFixed(3)})`,
-                transition: 'transform 80ms ease-out',
-              }}
-              className={`absolute inset-2 rounded-full blur-xl opacity-45 ${
-                status === 'speaking'
-                  ? 'bg-emerald-400'
-                  : status === 'listening'
-                    ? mode === 'grill_me'
-                      ? 'bg-amber-400'
-                      : 'bg-[#8AB4F8]'
-                    : status === 'error'
-                      ? 'bg-rose-500'
-                      : 'bg-indigo-400'
-              }`}
-            />
-            <div
-              style={{
-                transform: `scale(${(1 + (orbIntensity - 1) * 0.55).toFixed(3)})`,
-                transition: 'transform 80ms ease-out',
-              }}
-              className={`relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border shadow-2xl ${
-                status === 'speaking'
-                  ? 'bg-gradient-to-br from-emerald-500/30 to-teal-900/40 border-emerald-400/50 text-emerald-200'
-                  : status === 'listening'
-                    ? mode === 'grill_me'
-                      ? 'bg-gradient-to-br from-amber-500/25 to-orange-950/40 border-amber-400/45 text-amber-200'
-                      : 'bg-gradient-to-br from-[#8AB4F8]/25 to-indigo-950/40 border-[#8AB4F8]/45 text-[#C5DCFF]'
-                    : status === 'error'
-                      ? 'bg-rose-950/40 border-rose-500/50 text-rose-300'
-                      : 'bg-[#171920] border-[#2E323E] text-[#9AA0A6]'
-              }`}
-            >
-              {status === 'connecting' ? (
-                <Loader2 className="w-8 h-8 animate-spin" />
-              ) : status === 'speaking' ? (
-                <Volume2 className="w-9 h-9" />
-              ) : isMuted ? (
-                <MicOff className="w-8 h-8 text-rose-400" />
-              ) : mode === 'grill_me' ? (
-                <Flame className="w-8 h-8" />
-              ) : (
-                <Mic className="w-8 h-8" />
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-400">Voice</label>
+                <select
+                  value={voice}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setVoice(val);
+                    localStorage.setItem('lg_live_voice', val);
+                  }}
+                  className="w-full bg-black/50 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  {LIVE_VOICES.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-400">
+                  3D Avatar Sculpt
+                </label>
+                <select
+                  value={avatarGenderPref}
+                  onChange={(e) => {
+                    const val = e.target.value as 'auto' | AvatarGender;
+                    setAvatarGenderPref(val);
+                    localStorage.setItem('lg_live_avatar_gender', val);
+                  }}
+                  className="w-full bg-black/50 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
+                >
+                  <option value="auto">Auto (Matches Voice: {resolvedAvatarGender})</option>
+                  <option value="female">Female Constellation Rig</option>
+                  <option value="male">Male Constellation Rig</option>
+                </select>
+              </div>
+
+              {threadId && (
+                <label className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs text-zinc-300 cursor-pointer">
+                  <span>Save transcript to chat on end</span>
+                  <input
+                    type="checkbox"
+                    checked={syncToChat}
+                    onChange={(e) => setSyncToChat(e.target.checked)}
+                    className="accent-[#8AB4F8]"
+                  />
+                </label>
               )}
-            </div>
-          </div>
 
-          <div className="text-center space-y-1">
-            <div className="text-sm font-medium text-[#F4F4F5]">
-              {status === 'connecting'
-                ? `Connecting to ${activeModelName}...`
-                : status === 'speaking'
-                  ? 'Speaking — talk anytime or press Interrupt to barge in'
-                  : status === 'thinking'
-                    ? 'Inspecting code & reasoning...'
-                    : status === 'error'
-                      ? 'Live session interrupted'
-                      : isMuted
-                        ? 'Microphone muted'
-                        : mode === 'grill_me'
-                          ? 'Listening — pitch an idea or area of code to grill & refactor'
-                          : 'Listening — speak naturally'}
-            </div>
-            <div className="text-[11px] font-mono text-[#7E828A]">
-              {activeModelName} • {voice} • {mode === 'grill_me' ? '/grill-me Architect' : 'General Live'}
-            </div>
-          </div>
-
-          {/* Live Codebase Tool / Thought Pill */}
-          {(toolActivity || liveThought) && (
-            <div className="flex flex-wrap items-center justify-center gap-2 max-w-xl">
-              {toolActivity && (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#16181E] border border-[#2A2D38] text-[11px] text-[#B8C0CC]">
-                  {toolActivity.status === 'running' ? (
-                    <Loader2 className="w-3 h-3 animate-spin text-[#8AB4F8]" />
-                  ) : (
-                    <FileCode2 className="w-3 h-3 text-emerald-400" />
-                  )}
-                  <span className="truncate max-w-[300px]">
-                    {toolActivity.summary || `Running ${toolActivity.name}...`}
-                  </span>
-                </div>
-              )}
-              {liveThought && (
-                <div className="px-2.5 py-1 rounded-full bg-[#16181E] border border-[#2A2D38] text-[11px] text-[#8E929B] truncate max-w-[360px]">
-                  {liveThought.slice(-120)}
-                </div>
-              )}
+              <div className="text-[10.5px] font-mono text-zinc-500 pt-1">
+                Active: {activeModelName} • {voice}
+              </div>
             </div>
           )}
         </div>
+      </div>
 
-        {/* Starter Chips OR Live Captions */}
-        {showCaptions && (
-          <div
-            ref={transcriptScrollRef}
-            className="flex-1 min-h-0 w-full max-w-2xl overflow-y-auto my-3 px-3 py-2 space-y-2.5 select-text"
-          >
-            {entries.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center gap-2 text-center">
-                <p className="text-xs text-[#7E828A] mb-1">
-                  {mode === 'grill_me'
-                    ? 'Tap a prompt or just start talking — Gemini can inspect your repo in real time:'
-                    : 'Start speaking or tap a starter prompt:'}
-                </p>
-                <div className="flex flex-wrap justify-center gap-2">
-                  {starterChips.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      disabled={status === 'connecting' || status === 'error'}
-                      onClick={() => sendTextTurn(chip)}
-                      className="px-3 py-1.5 rounded-xl bg-[#16181E] hover:bg-[#1E212A] border border-[#2A2D37] text-xs text-[#D4D4D8] transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              entries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`flex ${entry.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-[13px] leading-relaxed ${
-                      entry.role === 'user'
-                        ? 'bg-[#1D2736] border border-[#2F435E] text-[#E8F0FE]'
-                        : 'bg-[#16181D] border border-[#272A33] text-[#E8EAED]'
-                    }`}
-                  >
-                    <div className="text-[10px] font-mono uppercase tracking-wider text-[#8E929B] mb-0.5">
-                      {entry.role === 'user' ? 'You' : mode === 'grill_me' ? 'Architect' : 'Gemini'}
-                    </div>
-                    <div className="whitespace-pre-wrap">{entry.text}</div>
-                  </div>
-                </div>
-              ))
-            )}
+      {/* Bottom Floating Whisper + Controls — shifts cleanly into left column when Artifact Stage is open */}
+      <div
+        className={`fixed left-0 bottom-5 z-20 flex flex-col items-center gap-2.5 px-4 pointer-events-none transition-all duration-500 ease-out ${
+          isArtifactVisible ? 'right-0 md:right-[56%] lg:right-[58%]' : 'right-0'
+        }`}
+      >
+        {/* Error / Fallback / Tool / Status Whispers */}
+        {errorMsg && (
+          <div className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-rose-950/80 backdrop-blur-xl border border-rose-500/35 text-rose-200 text-xs shadow-lg">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
-        {/* Bottom Dock */}
-        <div className="w-full max-w-2xl shrink-0 space-y-2.5 pt-2">
-          {/* Optional silent text nudge during voice call */}
+        {fallbackNotice && (
+          <div className="px-3 py-1 rounded-full bg-amber-950/75 backdrop-blur-xl border border-amber-500/30 text-amber-200 text-[11px]">
+            {fallbackNotice}
+          </div>
+        )}
+
+        {toolActivity && (
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#101218]/75 backdrop-blur-xl border border-white/10 text-[11px] text-zinc-200 shadow-lg">
+            <FileCode2
+              className={`w-3 h-3 ${
+                toolActivity.status === 'running' ? 'text-[#8AB4F8] animate-pulse' : 'text-emerald-400'
+              }`}
+            />
+            <span className="truncate max-w-[280px]">
+              {toolActivity.summary || `Inspecting ${toolActivity.name}...`}
+            </span>
+          </div>
+        )}
+
+        {/* Quiet 1-line status whisper */}
+        <div className="text-xs font-medium tracking-wide text-zinc-300/85 drop-shadow">
+          {statusText}
+        </div>
+
+        {/* Ultra-clean starter nudges shown only before conversation begins */}
+        {!hasEntries && mode === 'grill_me' && status === 'listening' && (
+          <div className="pointer-events-auto flex flex-wrap justify-center gap-1.5 max-w-xl">
+            {GRILL_STARTER_PROMPTS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => sendTextTurn(chip)}
+                className="px-3 py-1 rounded-full bg-[#101218]/65 hover:bg-white/12 backdrop-blur-xl border border-white/10 text-[11px] text-zinc-300 hover:text-white transition-colors cursor-pointer"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Discreet Optional Text Note Input (only when toggled) */}
+        {showNoteInput && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendTextTurn(textDraft);
             }}
-            className="flex items-center gap-2 bg-[#14161B] border border-[#262932] rounded-xl px-3 py-1.5"
+            className="pointer-events-auto flex items-center gap-2 w-full max-w-md bg-[#11131A]/90 backdrop-blur-2xl border border-white/15 rounded-full px-3.5 py-1.5 shadow-2xl"
           >
             <input
               type="text"
+              autoFocus
               value={textDraft}
               onChange={(e) => setTextDraft(e.target.value)}
-              placeholder="Paste a file path, symbol, or silent follow-up note..."
-              className="flex-1 bg-transparent text-xs text-[#E8EAED] placeholder:text-[#6E727A] outline-none"
+              placeholder="Paste a file path, symbol, or note..."
+              className="flex-1 bg-transparent text-xs text-white placeholder:text-zinc-500 outline-none"
             />
             <button
               type="submit"
               disabled={!textDraft.trim() || status === 'connecting' || status === 'error'}
-              className="p-1.5 rounded-lg text-[#8AB4F8] hover:bg-[#1E222B] disabled:opacity-35 transition-colors cursor-pointer"
-              title="Send text turn into live voice session"
+              className="p-1.5 rounded-full text-[#8AB4F8] hover:bg-white/10 disabled:opacity-35 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
             </button>
           </form>
+        )}
 
-          <div className="flex items-center justify-center gap-2.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setIsMuted((m) => !m)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                isMuted
-                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30'
-                  : 'bg-[#171920] border-[#2C2F3A] text-[#E8EAED] hover:bg-[#20232C]'
-              }`}
-            >
-              {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span>{isMuted ? 'Unmute Mic' : 'Mute Mic'}</span>
-            </button>
+        {/* Floating Glass Call Dock */}
+        <div className="pointer-events-auto flex items-center gap-2 bg-[#101218]/75 backdrop-blur-2xl border border-white/12 rounded-full px-3 py-2 shadow-2xl">
+          <button
+            type="button"
+            onClick={() => setIsMuted((m) => !m)}
+            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              isMuted
+                ? 'bg-rose-500/25 text-rose-200 border border-rose-500/35'
+                : 'bg-white/8 hover:bg-white/14 text-white border border-transparent'
+            }`}
+            title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
+          >
+            {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            <span className="hidden sm:inline">{isMuted ? 'Muted' : 'Mic'}</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                stopAllPlayback();
-                setStatus('listening');
-              }}
-              disabled={status !== 'speaking'}
-              className={`flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                status === 'speaking'
-                  ? 'bg-amber-500/20 border-amber-400/45 text-amber-200 hover:bg-amber-500/30'
-                  : 'bg-[#14151A] border-[#23252E] text-[#5F6368] cursor-not-allowed'
-              }`}
-              title="Stop Gemini's current audio immediately (or just speak / press Space)"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              <span>Interrupt</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => {
+              stopAllPlayback();
+              setStatus('listening');
+            }}
+            disabled={status !== 'speaking'}
+            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              status === 'speaking'
+                ? 'bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200'
+                : 'bg-white/4 text-zinc-600 cursor-not-allowed border border-transparent'
+            }`}
+            title="Stop Gemini's audio immediately (or speak / press Space)"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Interrupt</span>
+          </button>
 
-            {onHandoffToChat && entries.length > 0 && (
-              <button
-                type="button"
-                disabled={isSyncing}
-                onClick={() => void handleSendToPlan()}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-medium bg-[#1B2638] hover:bg-[#23324A] border border-[#8AB4F8]/40 text-[#A8C7FA] transition-colors cursor-pointer"
-                title="Close Live, save transcript, and send this brainstorm into /plan"
-              >
-                <span>Send to /plan</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+          <button
+            type="button"
+            onClick={() => setShowNoteInput((v) => !v)}
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              showNoteInput
+                ? 'bg-[#8AB4F8]/25 text-[#C5DCFF]'
+                : 'bg-white/8 hover:bg-white/14 text-zinc-300 hover:text-white'
+            }`}
+            title="Paste a file path or silent note into the call"
+          >
+            <MessageSquare className="w-4 h-4" />
+          </button>
 
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              isFullscreen
+                ? 'bg-[#8AB4F8]/25 text-[#C5DCFF]'
+                : 'bg-white/8 hover:bg-white/14 text-zinc-300 hover:text-white'
+            }`}
+            title={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
+          {onHandoffToChat && hasEntries && (
             <button
               type="button"
               disabled={isSyncing}
-              onClick={() => void handleCloseLive()}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition-colors cursor-pointer"
+              onClick={() => void handleSendToPlan()}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium bg-[#1D2D44]/85 hover:bg-[#253B59] border border-[#8AB4F8]/35 text-[#B4D0FC] transition-colors cursor-pointer"
+              title="End call, save to chat, and turn brainstorm into a /plan"
             >
-              <PhoneOff className="w-4 h-4" />
-              <span>{isSyncing ? 'Saving...' : 'End Live'}</span>
+              <span>Send to /plan</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
-          </div>
+          )}
+
+          <button
+            type="button"
+            disabled={isSyncing}
+            onClick={() => void handleCloseLive()}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition-colors cursor-pointer"
+            title="End Live & Save Transcript to Chat"
+          >
+            <PhoneOff className="w-4 h-4" />
+            <span>{isSyncing ? 'Saving...' : 'End Call'}</span>
+          </button>
         </div>
       </div>
     </div>
