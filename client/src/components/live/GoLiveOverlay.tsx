@@ -171,7 +171,12 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [isArtifactVisible, setIsArtifactVisible] = useState(false);
   const [lastLayerCommand, setLastLayerCommand] = useState<LiveLayerCommand | null>(null);
+  const [loadingState, setLoadingState] = useState<{ progress: number; detail: string }>({
+    progress: 10,
+    detail: isLocalMode ? 'Preparing local voice engine...' : 'Connecting to Gemini Live...',
+  });
 
+  const sessionReadyRef = useRef(false);
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
 
@@ -345,6 +350,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
   }, []);
 
   const cleanupMediaAndSocket = useCallback(() => {
+    sessionReadyRef.current = false;
     stopAllPlayback();
 
     inputAnalyserRef.current = null;
@@ -385,7 +391,12 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     if (!isOpen) return;
 
     let cancelled = false;
+    sessionReadyRef.current = false;
     setStatus('connecting');
+    setLoadingState({
+      progress: 10,
+      detail: isLocalMode ? 'Preparing local voice engine...' : 'Connecting to Gemini Live...',
+    });
     setErrorMsg(null);
     setFallbackNotice(null);
     setToolActivity(null);
@@ -456,7 +467,18 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
           }
 
           switch (msg.type) {
+            case 'LIVE_LOADING':
+              setLoadingState({
+                progress:
+                  typeof msg.progress === 'number'
+                    ? Math.max(5, Math.min(100, msg.progress))
+                    : 50,
+                detail: String(msg.detail || 'Preparing local live session...'),
+              });
+              break;
             case 'LIVE_READY':
+              sessionReadyRef.current = true;
+              setLoadingState({ progress: 100, detail: 'Ready' });
               setStatus('listening');
               if (msg.model) setActiveModelName(msg.model);
               if (msg.projectName) setActiveProjectName(msg.projectName);
@@ -606,7 +628,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
           const ratio = inputSampleRate / targetRate;
 
           processor.onaudioprocess = (event) => {
-            if (cancelled || isMutedRef.current) return;
+            if (cancelled || isMutedRef.current || !sessionReadyRef.current) return;
             const sock = wsRef.current;
             if (!sock || sock.readyState !== WebSocket.OPEN) return;
 
@@ -795,18 +817,47 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       aria-modal="true"
       aria-label="Gemini Live Voice Takeover"
     >
-      {/* Full-Bleed 60fps Audio-Reactive Visual Stage */}
-      <LiveVisualCanvas
-        visualStyle={visualStyle}
-        status={status}
-        mode={mode}
-        isMuted={isMuted}
-        splitActive={isArtifactVisible}
-        avatarGender={resolvedAvatarGender}
-        avatarRigCommand={lastAvatarRigCommand}
-        inputAnalyserRef={inputAnalyserRef}
-        outputAnalyserRef={outputAnalyserRef}
-      />
+      {/* Defer 3D WebGL canvas while connecting so GPU VRAM/DWM stays fast during RAM->VRAM swap */}
+      {status === 'connecting' ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_center,#0B1528_0%,#040811_72%)] px-6">
+          <div className="w-full max-w-sm rounded-3xl bg-[#0D1320]/85 backdrop-blur-xl border border-white/10 p-7 shadow-2xl flex flex-col items-center text-center gap-4">
+            <div className="relative w-16 h-16 flex items-center justify-center">
+              <div className="absolute inset-0 rounded-full border-2 border-[#8AB4F8]/20" />
+              <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-[#8AB4F8] border-r-cyan-400 animate-spin" />
+              <AudioLines className="w-6 h-6 text-[#8AB4F8] animate-pulse" />
+            </div>
+            <div className="space-y-1">
+              <div className="text-xs font-mono uppercase tracking-widest text-[#8AB4F8]">
+                {activeModelName}
+              </div>
+              <div className="text-sm font-medium text-white">{loadingState.detail}</div>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#8AB4F8] to-cyan-400 transition-all duration-300 ease-out"
+                style={{ width: `${loadingState.progress}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-zinc-400">
+              {isLocalMode
+                ? 'Keeping GPU free while hot-swapping from RAM → VRAM...'
+                : 'Establishing live voice link...'}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <LiveVisualCanvas
+          visualStyle={visualStyle}
+          status={status}
+          mode={mode}
+          isMuted={isMuted}
+          splitActive={isArtifactVisible}
+          avatarGender={resolvedAvatarGender}
+          avatarRigCommand={lastAvatarRigCommand}
+          inputAnalyserRef={inputAnalyserRef}
+          outputAnalyserRef={outputAnalyserRef}
+        />
+      )}
 
       {/* Slide-In Split-Screen Artifact Stage */}
       <LiveArtifactStage

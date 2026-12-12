@@ -17,6 +17,7 @@ export class LocalVoiceWorker {
   private nextId = 1;
   private queue: Promise<void> = Promise.resolve();
   private idleTimer: NodeJS.Timeout | null = null;
+  private warmed = false;
   private readonly repoRoot: string;
 
   private constructor(repoRoot: string) {
@@ -59,8 +60,12 @@ export class LocalVoiceWorker {
     }
     this.idleTimer = setTimeout(() => {
       this.shutdown();
-    }, 10 * 60 * 1000);
+    }, 30 * 60 * 1000);
     this.idleTimer.unref?.();
+  }
+
+  public isWarmed(): boolean {
+    return this.warmed && Boolean(this.proc && this.proc.exitCode === null && !this.proc.killed);
   }
 
   private ensureStarted(): void {
@@ -118,6 +123,7 @@ export class LocalVoiceWorker {
     });
 
     child.on('exit', (code) => {
+      this.warmed = false;
       for (const [id, entry] of this.pending.entries()) {
         clearTimeout(entry.timer);
         entry.reject(new Error(`Local voice worker exited (code ${code ?? 'unknown'})`));
@@ -167,7 +173,9 @@ export class LocalVoiceWorker {
   }
 
   public async warmup(): Promise<void> {
+    if (this.isWarmed()) return;
     await this.sendCommand({ cmd: 'warmup' }, 90000);
+    this.warmed = true;
   }
 
   public async transcribePcm16(pcmBuffer: Buffer, sampleRate = 16000): Promise<string> {
@@ -224,6 +232,7 @@ export class LocalVoiceWorker {
   }
 
   public shutdown(): void {
+    this.warmed = false;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;

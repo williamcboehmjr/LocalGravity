@@ -1,12 +1,26 @@
 import base64
+import ctypes
 import json
 import os
 import sys
 import tempfile
-import numpy as np
 
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("MKL_NUM_THREADS", "4")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+os.environ.setdefault("ORT_NUM_THREADS", "4")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+if sys.platform == "win32":
+    try:
+        BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:
+        pass
+
+import numpy as np
 
 KOKORO_MODEL = os.environ.get(
     "LG_KOKORO_MODEL", r"E:\Github\Models\asr\kokoro\kokoro-v1.0.onnx"
@@ -33,6 +47,8 @@ def get_stt():
             WHISPER_MODEL,
             device="cpu",
             compute_type="int8",
+            cpu_threads=4,
+            num_workers=1,
             download_root=WHISPER_DIR,
         )
     return _stt_model
@@ -42,6 +58,27 @@ def get_tts():
     global _tts_model
     if _tts_model is None:
         from kokoro_onnx import Kokoro
+        import onnxruntime as ort
+
+        sess_options = ort.SessionOptions()
+        sess_options.intra_op_num_threads = 4
+        sess_options.inter_op_num_threads = 1
+        try:
+            sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        except Exception:
+            pass
+
+        if hasattr(Kokoro, "from_session"):
+            try:
+                sess = ort.InferenceSession(
+                    KOKORO_MODEL,
+                    sess_options=sess_options,
+                    providers=["CPUExecutionProvider"],
+                )
+                _tts_model = Kokoro.from_session(sess, KOKORO_VOICES)
+                return _tts_model
+            except Exception:
+                pass
 
         _tts_model = Kokoro(KOKORO_MODEL, KOKORO_VOICES)
     return _tts_model

@@ -11,6 +11,7 @@ import {
   unloadOllamaModel,
 } from '../tools/handlers/comfyui/ollamaClient.js';
 import { LocalVoiceWorker } from './localVoiceWorker.js';
+import { LocalLiveRamWarmer } from './localLiveRamWarmer.js';
 import {
   buildSeniorDevVoicePersona,
   resolvePersonaGender,
@@ -179,6 +180,7 @@ export function registerLocalLiveRoutes(deps: {
   repoRoot: string;
 }): void {
   const { app, db, repoRoot } = deps;
+  LocalLiveRamWarmer.getInstance().scheduleBackgroundWarmup(repoRoot);
 
   app.get('/ws/local-live', { websocket: true }, (clientSocket, req) => {
     const query = (req.query || {}) as Record<string, string | undefined>;
@@ -289,11 +291,17 @@ export function registerLocalLiveRoutes(deps: {
                   1.05
                 );
                 if (controller.signal.aborted || clientClosed || !pcm16Base64) return;
-                sendClient({
-                  type: 'LIVE_AUDIO',
-                  data: pcm16Base64,
-                  mimeType: `audio/pcm;rate=${sampleRate}`,
-                });
+                const pcmBuf = Buffer.from(pcm16Base64, 'base64');
+                const MAX_PCM_CHUNK_BYTES = 48000;
+                for (let offset = 0; offset < pcmBuf.length; offset += MAX_PCM_CHUNK_BYTES) {
+                  if (controller.signal.aborted || clientClosed) return;
+                  const slice = pcmBuf.subarray(offset, Math.min(pcmBuf.length, offset + MAX_PCM_CHUNK_BYTES));
+                  sendClient({
+                    type: 'LIVE_AUDIO',
+                    data: slice.toString('base64'),
+                    mimeType: `audio/pcm;rate=${sampleRate}`,
+                  });
+                }
                 sendClient({
                   type: 'LIVE_OUTPUT_TRANSCRIPT',
                   text: spoken + ' ',
@@ -309,7 +317,7 @@ export function registerLocalLiveRoutes(deps: {
               stream: true,
               keep_alive: '10m',
               options: {
-                num_ctx: 8192,
+                num_ctx: 4096,
                 temperature: 0.65,
                 top_p: 0.9,
                 repeat_penalty: 1.1,
@@ -419,10 +427,17 @@ export function registerLocalLiveRoutes(deps: {
           return;
         }
 
-        // Offload Strata (~15 GB) so DommyMommy-12B-Q8 (11.8 GB) fits 100% in VRAM
+        // Offload Strata (~15 GB) so Qwen 2.5 14B (~9 GB) fits comfortably in VRAM with headroom
+        sendClient({
+          type: 'LIVE_LOADING',
+          stage: 'gpu',
+          progress: 15,
+          detail: 'Releasing Strata from GPU VRAM...',
+        });
         const state = await sidecar.getState();
         if (state === 'active' || state === 'waking' || (await sidecar.isHealthy())) {
           await sidecar.offloadFromGpu('local_live_session');
+          await new Promise((r) => setTimeout(r, 300));
         }
         if (clientClosed) return;
 
@@ -457,10 +472,13 @@ export function registerLocalLiveRoutes(deps: {
         }
         activeModel = chosen;
 
-        const [warmRes] = await Promise.all([
-          prewarmOllamaModel(activeModel, '10m'),
-          LocalVoiceWorker.getInstance(repoRoot).warmup(),
-        ]);
+        sendClient({
+          type: 'LIVE_LOADING',
+          stage: 'ollama',
+          progress: 45,
+          detail: `Hot-swapping ${activeModel} from RAM → VRAM...`,
+        });
+        const warmRes = await prewarmOllamaModel(activeModel, '10m');
         if (!warmRes.loaded) {
           throw new Error(warmRes.error || `Failed to load ${activeModel} in Ollama.`);
         }
@@ -469,6 +487,27 @@ export function registerLocalLiveRoutes(deps: {
           return;
         }
 
+        const worker = LocalVoiceWorker.getInstance(repoRoot);
+        sendClient({
+          type: 'LIVE_LOADING',
+          stage: 'voice',
+          progress: 80,
+          detail: worker.isWarmed()
+            ? 'Local voice engine ready in RAM...'
+            : 'Loading CPU voice engine (Whisper + Kokoro)...',
+        });
+        await worker.warmup();
+        if (clientClosed) {
+          await unloadOllamaModel(activeModel).catch(() => {});
+          return;
+        }
+
+        sendClient({
+          type: 'LIVE_LOADING',
+          stage: 'ready',
+          progress: 100,
+          detail: 'Ready',
+        });
         sessionReady = true;
         sendClient({
           type: 'LIVE_READY',
