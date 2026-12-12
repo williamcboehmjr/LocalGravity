@@ -116,7 +116,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     () => localStorage.getItem('lg_whisper_model') || 'whisper-1'
   );
 
-  const [currentAppVersion, setCurrentAppVersion] = useState<string>('2.3.37');
+  const [currentAppVersion, setCurrentAppVersion] = useState<string>('2.3.38');
   const [updateStatus, setUpdateStatus] = useState<
     'idle' | 'checking' | 'found' | 'up-to-date' | 'downloading' | 'error'
   >('idle');

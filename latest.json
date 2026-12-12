@@ -1,19 +1,19 @@
 {
-  "version": "v2.3.37",
-  "notes": "v2.3.37: Gaming Mode GPU Lock & on-demand Strata, Refactored LocalGravityTray.exe bundled in Windows MSI, Anti-Overthink & Read-Only Loop Guards, Unity/Unreal/Godot MCP Parity, KV Prefix Cache Telemetry, Model Selector & Mobile Toolbar Polish, Android Background Keep-Alive",
-  "pub_date": "2026-12-12T02:39:08.048Z",
+  "version": "v2.3.38",
+  "notes": "v2.3.38: Local Live voice mode (auto-routed in Local provider via CPU faster-whisper + Kokoro TTS + Ollama qwen2.5:14b), Senior Dev 14B -> Qwen4 dual-model chat orchestrator, Male (Cranky Senior Dev) & Female (Warm, In-Control Senior Dev) voice personas across Local & Gemini Live, and local STT fallback.",
+  "pub_date": "2026-12-12T16:09:05.285Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelppSE5WRWZuTEcydmlBMzY2ZnlOYWprdUNoOUt6ZkVOMk9yMFRpUWpnbHo0WDlxRVpxVC9TNlVJazJHTTk1bmxScXM4NkF1bU45Q1l4SVkvL2hqeUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDQyNjc1CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zN194NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjM3CmZjSGt6cDlWYUpzM3lwL2V5TTRRSEdTRGdHUXUrWUM4c1JCL2JkRXFWcGVkUlM0ZkM2cXlVczdoT3ZjRnFVc2syL0NqQUpyZGV2Yml5LzkreDIrVEJBPT0K",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.37/LocalGravity_2.3.37_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvelRXdU9qc2RDb0dtQjFDMHFpWDlnUWR2UTZ3dGo2LzlielgvVThxam1mcHJONy8walVEQUQyRW1RNUxTbW45NnV4SEp4V0FEKzBmQUE2RjFaUitqN0FZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDkxNTI0CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zOF94NjRfZW4tVVMubXNpCXZlcnNpb246Mi4zLjM4ClcyVFVQLzRRdUdPai92U2ZydDkyLzBFVVNhOVNzWTYxbGlBN25US21qR3UwUTR0Z2Q1U1ozWmdHM2NOM2dNTEhvZEN6S2d0TUI3UFBNejM5eGR5c0NBPT0K",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.38/LocalGravity_2.3.38_x64_en-US.msi"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhvemJOaGcyY1JNUURWN0xDVFA0bHJXWVFaRWdieW01RGJ0MDloQWNabVZBNStnelJ0M3dmTjJKOXcrUXVRU1RZbnFpMFpDVWZJRXM4cjFjQnBTa0tWK1FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDQzMTQ2CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zN19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zNwoxSW9pak5FSGZCMzV2ZUNwT2xmdlFHcHVybzBxb1JpRXJlb3dkbG9EQThGRVU4cXFSejYzZHN3Umh3OFgwQUgvNUtnLzNuYVRGUjFnbUc5K0VTOE5CZz09Cg==",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.37/LocalGravity_2.3.37_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZmFsTERjQlhveldJdmFudGlQUUUrWXRLWHhYSmx0Zmk2bXFqVmQ1d1RldVdFSDZKaHY3TXBLUEFUU0VpVFJETHFwdEY4cSt4V25kQ0k5VEtWTlhQdVJ1TVNXeGhKcFF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDkxNzQ0CWZpbGU6TG9jYWxHcmF2aXR5XzIuMy4zOF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuMy4zOApHUjBPQldxcUNYTkdLSi9mR0krNXZiZlN0Y0x0YUlEbzl0eDBzVzdPcS9VUUg4eWltK04zY2czajZUZzBiTm9lR2pOYk9wNWJGSzFNZUtkWGpWZlJBdz09Cg==",
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.38/LocalGravity_2.3.38_amd64.AppImage"
     },
     "android-aarch64": {
       "signature": "",
-      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.37/LocalGravity_2.3.37_arm64.apk"
+      "url": "https://github.com/williamcboehmjr/LocalGravity/releases/download/v2.3.38/LocalGravity_2.3.38_arm64.apk"
     }
   }
 }
