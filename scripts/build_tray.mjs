@@ -18,22 +18,36 @@ function findCscExe() {
   throw new Error('Could not locate .NET Framework v4.0 csc.exe compiler.');
 }
 
+function trySyncCopy(src, dst) {
+  try {
+    fs.copyFileSync(src, dst);
+    return true;
+  } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES')) {
+      console.warn(`[build_tray] Skipped syncing ${dst} (currently running/locked).`);
+      return false;
+    }
+    throw err;
+  }
+}
+
 const sourcePath = path.join(rootDir, 'tray', 'LocalGravityTray.cs');
 const iconPath = path.join(rootDir, 'client', 'src-tauri', 'icons', 'icon.ico');
+const tauriResourceExe = path.join(rootDir, 'client', 'src-tauri', 'resources', 'LocalGravityTray.exe');
 const outTrayExe = path.join(rootDir, 'tray', 'LocalGravityTray.exe');
 const legacyTrayExe = path.join(rootDir, 'tray', 'tray.exe');
-const tauriResourceExe = path.join(rootDir, 'client', 'src-tauri', 'resources', 'LocalGravityTray.exe');
 
 if (!fs.existsSync(sourcePath)) {
   throw new Error(`Tray source not found: ${sourcePath}`);
 }
 
+fs.mkdirSync(path.dirname(tauriResourceExe), { recursive: true });
 const cscExe = findCscExe();
 const args = [
   '/nologo',
   '/target:winexe',
   '/optimize+',
-  `/out:${outTrayExe}`,
+  `/out:${tauriResourceExe}`,
   '/r:System.Windows.Forms.dll',
   '/r:System.Drawing.dll',
   '/r:System.dll',
@@ -46,11 +60,8 @@ args.push(sourcePath);
 console.log('[build_tray] Compiling LocalGravityTray.cs...');
 execFileSync(cscExe, args, { stdio: 'inherit' });
 
-fs.copyFileSync(outTrayExe, legacyTrayExe);
-fs.mkdirSync(path.dirname(tauriResourceExe), { recursive: true });
-fs.copyFileSync(outTrayExe, tauriResourceExe);
+trySyncCopy(tauriResourceExe, outTrayExe);
+trySyncCopy(tauriResourceExe, legacyTrayExe);
 
-const sizeKb = (fs.statSync(outTrayExe).size / 1024).toFixed(1);
-console.log(`[build_tray] Built ${outTrayExe} (${sizeKb} KB)`);
-console.log(`[build_tray] Synced -> ${legacyTrayExe}`);
-console.log(`[build_tray] Staged for Tauri MSI/NSIS -> ${tauriResourceExe}`);
+const sizeKb = (fs.statSync(tauriResourceExe).size / 1024).toFixed(1);
+console.log(`[build_tray] Built ${tauriResourceExe} (${sizeKb} KB)`);
