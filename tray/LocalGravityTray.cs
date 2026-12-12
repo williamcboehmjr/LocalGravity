@@ -23,48 +23,75 @@ namespace LocalGravityTray
         {
             try
             {
-                string dbg = Path.Combine(Path.GetTempPath(), "tray_debug.log");
-                File.AppendAllText(dbg, string.Format("[{0}] Tray Main started\r\n", DateTime.Now));
                 const string appName = "LocalGravityTray_SingleInstance_App";
                 bool createdNew;
                 mutex = new Mutex(true, appName, out createdNew);
 
                 if (!createdNew)
                 {
-                    File.AppendAllText(dbg, string.Format("[{0}] Mutex already owned. Exiting.\r\n", DateTime.Now));
-                    // Already running: open workspace in default browser and exit this instance
+                    // Already running: open desktop app or localhost workspace and exit cleanly
                     try
                     {
-                        Process.Start(new ProcessStartInfo("http://localhost:3390") { UseShellExecute = true });
+                        string localExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LocalGravity.exe");
+                        if (File.Exists(localExe))
+                        {
+                            Process.Start(new ProcessStartInfo(localExe) { UseShellExecute = true });
+                        }
+                        else
+                        {
+                            Process.Start(new ProcessStartInfo("http://localhost:3390") { UseShellExecute = true });
+                        }
                     }
                     catch { }
                     return;
                 }
 
-                File.AppendAllText(dbg, string.Format("[{0}] Mutex acquired. Running Application.\r\n", DateTime.Now));
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) {
-                    File.AppendAllText(dbg, string.Format("[ThreadException] {0}\r\n", te.Exception));
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te)
+                {
+                    WriteFatalError("ThreadException", te.Exception);
                 };
-                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue) {
-                    File.AppendAllText(dbg, string.Format("[UnhandledException] {0}\r\n", ue.ExceptionObject));
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue)
+                {
+                    WriteFatalError("UnhandledException", ue.ExceptionObject);
                 };
+
                 Application.Run(new TrayApplicationContext());
-                File.AppendAllText(dbg, string.Format("[{0}] Application.Run returned!\r\n", DateTime.Now));
             }
             catch (Exception ex)
             {
-                string dbg = Path.Combine(Path.GetTempPath(), "tray_debug.log");
-                File.AppendAllText(dbg, string.Format("[{0}] Main Exception: {1}\r\n", DateTime.Now, ex));
+                WriteFatalError("MainException", ex);
                 try
                 {
                     string errFile = Path.Combine(Path.GetTempPath(), "LocalGravity_tray_error.log");
-                    File.WriteAllText(errFile, ex.ToString());
-                    MessageBox.Show(string.Format("LocalGravity Tray Error:\n{0}\n\nDetails saved to: {1}", ex.Message, errFile), "LocalGravity", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(
+                        string.Format("LocalGravity Tray Error:\n{0}\n\nDetails saved to: {1}", ex.Message, errFile),
+                        "LocalGravity",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
                 }
                 catch { }
             }
+            finally
+            {
+                if (mutex != null)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                    try { mutex.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private static void WriteFatalError(string kind, object err)
+        {
+            try
+            {
+                string errFile = Path.Combine(Path.GetTempPath(), "LocalGravity_tray_error.log");
+                File.AppendAllText(errFile, string.Format("[{0:yyyy-MM-dd HH:mm:ss}] [{1}] {2}\r\n", DateTime.Now, kind, err));
+            }
+            catch { }
         }
     }
 
@@ -76,24 +103,34 @@ namespace LocalGravityTray
         private NotifyIcon trayIcon;
         private ContextMenuStrip contextMenu;
         private System.Windows.Forms.Timer pollTimer;
+
+        private readonly object spawnLock = new object();
         private Process brainProcess = null;
+        private bool attachedExternalBrain = false;
+        private int consecutiveFailures = 0;
         private bool isIntentionalShutdown = false;
+        private int pollInFlight = 0;
+
         private readonly object logLock = new object();
         private readonly List<string> rollingLogs = new List<string>();
         private const int MaxLogLines = 1500;
+        private const long MaxLogFileBytes = 2 * 1024 * 1024;
         private readonly SynchronizationContext uiContext;
 
-        // Pre-cached static icons (completely prevents GDI/USER handle leaks!)
+        // Pre-cached static icons (prevents GDI/USER handle leaks)
         private Icon baseAppIcon;
         private Icon iconActive;
         private Icon iconStandby;
         private Icon iconWaking;
+        private Icon iconLocked;
         private Icon iconOffline;
         private string currentIconState = "";
 
         private string repoDir;
         private string localUrl = "http://localhost:3390";
-        private string gpuState = "offline"; // "active" | "standby" | "waking" | "offline"
+        private string gpuState = "offline"; // "active" | "standby" | "waking" | "locked" | "offline"
+        private bool gpuLocked = false;
+        private string activeModelName = "Qwen4-35B-A3B";
         private int secondsRemaining = 0;
         private int idleTimeoutMinutes = 15;
         private LogViewerForm logViewer = null;
@@ -101,6 +138,7 @@ namespace LocalGravityTray
         // Dynamic Menu Items
         private ToolStripMenuItem statusHeaderItem;
         private ToolStripMenuItem gpuStateItem;
+        private ToolStripMenuItem gamingModeItem;
         private ToolStripMenuItem offloadGpuItem;
         private ToolStripMenuItem wakeGpuItem;
         private ToolStripMenuItem timerSubmenu;
@@ -108,81 +146,115 @@ namespace LocalGravityTray
 
         public TrayApplicationContext()
         {
-            string dbg = Path.Combine(Path.GetTempPath(), "tray_debug.log");
-            try
+            uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            repoDir = ResolveRepoDirectory();
+
+            LoadBaseIconAndPrecacheStatusIcons();
+            InitializeContextMenu();
+
+            trayIcon = new NotifyIcon
             {
-                File.AppendAllText(dbg, "[Context] Constructor starting\r\n");
-                uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-                repoDir = ResolveRepoDirectory();
-                File.AppendAllText(dbg, string.Format("[Context] repoDir: {0}\r\n", repoDir));
+                Icon = iconOffline,
+                ContextMenuStrip = contextMenu,
+                Visible = true,
+                Text = "LocalGravity — Initializing..."
+            };
 
-                LoadBaseIconAndPrecacheStatusIcons();
-                File.AppendAllText(dbg, "[Context] Icons loaded\r\n");
+            trayIcon.DoubleClick += delegate(object s, EventArgs e) { OpenWorkspace(); };
 
-                InitializeContextMenu();
-                File.AppendAllText(dbg, "[Context] ContextMenu initialized\r\n");
+            // Attach to running Central Brain or spawn managed Brain cleanly
+            EnsureBrainRunning();
 
-                trayIcon = new NotifyIcon
-                {
-                    Icon = iconOffline,
-                    ContextMenuStrip = contextMenu,
-                    Visible = true,
-                    Text = "LocalGravity 2.0 — Initializing..."
-                };
+            pollTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            pollTimer.Tick += OnPollTick;
+            pollTimer.Start();
+        }
 
-                trayIcon.DoubleClick += delegate(object s, EventArgs e) { OpenWorkspace(); };
-                File.AppendAllText(dbg, "[Context] trayIcon created\r\n");
-
-                // Start managed Central Brain process in foreground + headless mode
-                StartBrainProcess();
-                File.AppendAllText(dbg, "[Context] StartBrainProcess called\r\n");
-
-                // Setup polling timer (every 2 seconds)
-                pollTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-                pollTimer.Tick += OnPollTick;
-                pollTimer.Start();
-                File.AppendAllText(dbg, "[Context] Constructor finished successfully\r\n");
-            }
-            catch (Exception ex)
-            {
-                File.AppendAllText(dbg, string.Format("[Context ERROR] {0}\r\n", ex));
-            }
+        private static string GetTrayConfigPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appData, "LocalGravity", "tray-config.json");
         }
 
         private string ResolveRepoDirectory()
         {
+            List<string> candidates = new List<string>();
+
+            // 1. Saved path in %APPDATA%\LocalGravity\tray-config.json
+            try
+            {
+                string cfgPath = GetTrayConfigPath();
+                if (File.Exists(cfgPath))
+                {
+                    string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                    Match m = Regex.Match(raw, "\"repoDir\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success)
+                    {
+                        candidates.Add(m.Groups[1].Value.Replace("\\\\", "\\"));
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Next to executable or parent folder
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            if (File.Exists(Path.Combine(baseDir, "launch.mjs")))
-            {
-                return baseDir;
-            }
+            candidates.Add(baseDir);
+            candidates.Add(Path.GetFullPath(Path.Combine(baseDir, "..")));
 
-            string parent = Path.GetFullPath(Path.Combine(baseDir, ".."));
-            if (File.Exists(Path.Combine(parent, "launch.mjs")))
-            {
-                return parent;
-            }
+            // 3. Common workspace locations
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            candidates.Add(Path.Combine(userProfile, @".gemini\antigravity\scratch\LocalGravity"));
+            candidates.Add(Path.Combine(userProfile, "LocalGravity"));
 
-            string defaultPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "LocalGravity"
-            );
-            if (File.Exists(Path.Combine(defaultPath, "launch.mjs")))
+            foreach (string dir in candidates)
             {
-                return defaultPath;
+                try
+                {
+                    if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "launch.mjs")))
+                    {
+                        SaveTrayRepoDirectory(dir);
+                        return dir;
+                    }
+                }
+                catch { }
             }
 
             return baseDir;
+        }
+
+        private static void SaveTrayRepoDirectory(string dir)
+        {
+            try
+            {
+                string cfgPath = GetTrayConfigPath();
+                string cfgDir = Path.GetDirectoryName(cfgPath);
+                if (!Directory.Exists(cfgDir)) Directory.CreateDirectory(cfgDir);
+                string escaped = dir.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                File.WriteAllText(cfgPath, string.Format("{{\"repoDir\":\"{0}\"}}", escaped), Encoding.UTF8);
+            }
+            catch { }
         }
 
         private void LoadBaseIconAndPrecacheStatusIcons()
         {
             try
             {
-                string iconPath = Path.Combine(repoDir, @"client\src-tauri\icons\icon.ico");
-                if (File.Exists(iconPath))
+                string[] iconCandidates = new string[]
                 {
-                    baseAppIcon = new Icon(iconPath, SystemInformation.SmallIconSize);
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icon.ico"),
+                    Path.Combine(repoDir, @"client\src-tauri\icons\icon.ico")
+                };
+                foreach (string iconPath in iconCandidates)
+                {
+                    if (File.Exists(iconPath))
+                    {
+                        baseAppIcon = new Icon(iconPath, SystemInformation.SmallIconSize);
+                        break;
+                    }
+                }
+                if (baseAppIcon == null)
+                {
+                    baseAppIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
                 }
             }
             catch { }
@@ -192,10 +264,11 @@ namespace LocalGravityTray
                 baseAppIcon = SystemIcons.Application;
             }
 
-            // Generate and clone icons ONCE, immediately freeing the unmanaged HICON handles
+            // Generate and clone icons ONCE, immediately freeing unmanaged HICON handles
             iconActive = CreateStatusIconSafe(Color.FromArgb(52, 211, 153));   // Emerald green
             iconStandby = CreateStatusIconSafe(Color.FromArgb(56, 189, 248));  // Sky blue
             iconWaking = CreateStatusIconSafe(Color.FromArgb(251, 191, 36));   // Amber
+            iconLocked = CreateStatusIconSafe(Color.FromArgb(168, 85, 247));   // Violet (Gaming Mode Lock)
             iconOffline = CreateStatusIconSafe(Color.FromArgb(248, 113, 113)); // Red
         }
 
@@ -220,18 +293,15 @@ namespace LocalGravityTray
                             g.FillEllipse(b, 1, 1, size - 2, size - 2);
                     }
 
-                    // Dot parameters scaled to native small icon size
                     int dotSize = Math.Max(5, (int)(size * 0.38f));
                     int dotX = size - dotSize - 1;
                     int dotY = size - dotSize - 1;
 
-                    // Black halo border around dot
                     using (Brush halo = new SolidBrush(Color.FromArgb(16, 17, 19)))
                     {
                         g.FillEllipse(halo, dotX - 1, dotY - 1, dotSize + 2, dotSize + 2);
                     }
 
-                    // Colored status dot
                     using (Brush b = new SolidBrush(dotColor))
                     {
                         g.FillEllipse(b, dotX, dotY, dotSize, dotSize);
@@ -243,7 +313,7 @@ namespace LocalGravityTray
                     {
                         managedIcon = (Icon)temp.Clone();
                     }
-                    DestroyIcon(hIcon); // Clean up unmanaged resource immediately!
+                    DestroyIcon(hIcon);
                     return managedIcon;
                 }
             }
@@ -255,22 +325,18 @@ namespace LocalGravityTray
 
         private void InitializeContextMenu()
         {
-            string dbg = Path.Combine(Path.GetTempPath(), "tray_debug.log");
-            File.AppendAllText(dbg, "[InitMenu] Starting\r\n");
             contextMenu = new ContextMenuStrip();
             contextMenu.Renderer = new DarkMenuRenderer();
             contextMenu.ShowImageMargin = false;
             contextMenu.Opening += OnContextMenuOpening;
-            File.AppendAllText(dbg, "[InitMenu] ContextMenuStrip created with renderer\r\n");
 
             // 1. App Title
-            statusHeaderItem = new ToolStripMenuItem("LocalGravity 2.0 (LocalGravity Clone)")
+            statusHeaderItem = new ToolStripMenuItem("LocalGravity AI Studio")
             {
                 Enabled = false,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
             contextMenu.Items.Add(statusHeaderItem);
-            File.AppendAllText(dbg, "[InitMenu] statusHeaderItem added\r\n");
 
             // 2. Live Status Badge Item
             gpuStateItem = new ToolStripMenuItem("● Central Brain Offline (Connecting...)")
@@ -282,8 +348,8 @@ namespace LocalGravityTray
 
             contextMenu.Items.Add(new ToolStripSeparator());
 
-            // 3. Open Workspace
-            var openItem = new ToolStripMenuItem("🌐 Open LocalGravity Workspace", null, delegate(object s, EventArgs e) { OpenWorkspace(); })
+            // 3. Open Workspace / Desktop App
+            var openItem = new ToolStripMenuItem("Open LocalGravity Workspace", null, delegate(object s, EventArgs e) { OpenWorkspace(); })
             {
                 Font = new Font("Segoe UI", 9.25f, FontStyle.Bold)
             };
@@ -291,29 +357,21 @@ namespace LocalGravityTray
 
             contextMenu.Items.Add(new ToolStripSeparator());
 
-            // 4. Restart Submenu & Actions
-            var restartMenu = new ToolStripMenuItem("🔄 Restart / Reload Engine ▸");
-            var restartBrainItem = new ToolStripMenuItem("🔄 Restart Central Brain (Port 3390)", null, delegate(object s, EventArgs e) { RestartCentralBrain(); });
-            var restartStrataItem = new ToolStripMenuItem("⚡ Restart Strata Engine (Port 8080)", null, delegate(object s, EventArgs e) { RestartStrataEngine(); });
-            var restartAllItem = new ToolStripMenuItem("🔄 Full Reload (Brain + Strata)", null, delegate(object s, EventArgs e) { RestartEverything(); });
-            restartMenu.DropDownItems.Add(restartBrainItem);
-            restartMenu.DropDownItems.Add(restartStrataItem);
-            restartMenu.DropDownItems.Add(new ToolStripSeparator());
-            restartMenu.DropDownItems.Add(restartAllItem);
-            contextMenu.Items.Add(restartMenu);
-
-            contextMenu.Items.Add(new ToolStripSeparator());
-
-            // 5. GPU Power Controls
-            offloadGpuItem = new ToolStripMenuItem("💤 Offload GPU Now (Free 100% VRAM)", null, delegate(object s, EventArgs e) { OffloadGpuManual(); });
-            wakeGpuItem = new ToolStripMenuItem("⚡ Wake Strata GPU Engine", null, delegate(object s, EventArgs e) { WakeGpuManual(); });
+            // 4. Gaming Mode (GPU Lock) + GPU Power Controls
+            gamingModeItem = new ToolStripMenuItem("Gaming Mode (Lock GPU Off — 0 MB VRAM)", null, delegate(object s, EventArgs e) { ToggleGamingMode(); })
+            {
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            };
+            offloadGpuItem = new ToolStripMenuItem("Offload GPU Now (Free 100% VRAM)", null, delegate(object s, EventArgs e) { OffloadGpuManual(); });
+            wakeGpuItem = new ToolStripMenuItem("Wake Strata GPU Engine", null, delegate(object s, EventArgs e) { WakeGpuManual(); });
+            contextMenu.Items.Add(gamingModeItem);
             contextMenu.Items.Add(offloadGpuItem);
             contextMenu.Items.Add(wakeGpuItem);
 
-            // 6. Auto-Offload Timer Settings
-            timerSubmenu = new ToolStripMenuItem("⏱️ Auto-Offload Idle Timer ▸");
+            // 5. Auto-Offload Idle Timer Settings
+            timerSubmenu = new ToolStripMenuItem("Auto-Offload Idle Timer");
             int[] durations = new int[] { 5, 15, 30, 0 };
-            foreach (var d in durations)
+            foreach (int d in durations)
             {
                 int currentD = d;
                 string label = currentD == 0 ? "Never (Keep in VRAM)" : string.Format("{0} Minutes", currentD);
@@ -323,61 +381,82 @@ namespace LocalGravityTray
             }
             contextMenu.Items.Add(timerSubmenu);
 
+            contextMenu.Items.Add(new ToolStripSeparator());
+
+            // 6. Restart Submenu & Actions
+            var restartMenu = new ToolStripMenuItem("Restart / Reload Engine");
+            var restartBrainItem = new ToolStripMenuItem("Restart Central Brain (Port 3390)", null, delegate(object s, EventArgs e) { RestartCentralBrain(); });
+            var restartStrataItem = new ToolStripMenuItem("Restart Strata Engine (Port 8080)", null, delegate(object s, EventArgs e) { RestartStrataEngine(); });
+            var restartAllItem = new ToolStripMenuItem("Full Reload (Brain + Strata)", null, delegate(object s, EventArgs e) { RestartEverything(); });
+            restartMenu.DropDownItems.Add(restartBrainItem);
+            restartMenu.DropDownItems.Add(restartStrataItem);
+            restartMenu.DropDownItems.Add(new ToolStripSeparator());
+            restartMenu.DropDownItems.Add(restartAllItem);
+            contextMenu.Items.Add(restartMenu);
+
             // 7. View Live Logs
-            var logsItem = new ToolStripMenuItem("📋 View Live Console & Engine Logs...", null, delegate(object s, EventArgs e) { OpenLogViewer(); });
+            var logsItem = new ToolStripMenuItem("View Live Console & Engine Logs...", null, delegate(object s, EventArgs e) { OpenLogViewer(); });
             contextMenu.Items.Add(logsItem);
 
             contextMenu.Items.Add(new ToolStripSeparator());
 
             // 8. Start with Windows Checkbox Toggle
-            autoStartItem = new ToolStripMenuItem("🚀 Start LocalGravity with Windows", null, delegate(object s, EventArgs e) { ToggleAutoStart(); });
+            autoStartItem = new ToolStripMenuItem("Start LocalGravity with Windows", null, delegate(object s, EventArgs e) { ToggleAutoStart(); });
             contextMenu.Items.Add(autoStartItem);
 
             contextMenu.Items.Add(new ToolStripSeparator());
 
             // 9. Quit
-            var quitItem = new ToolStripMenuItem("❌ Quit LocalGravity Completely", null, delegate(object s, EventArgs e) { QuitApplication(); });
+            var quitItem = new ToolStripMenuItem("Quit LocalGravity Completely", null, delegate(object s, EventArgs e) { QuitApplication(); });
             contextMenu.Items.Add(quitItem);
         }
 
         private void OnContextMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            // Dynamically refresh items before showing
-            if (gpuState == "active")
+            gamingModeItem.Enabled = (gpuState != "offline");
+            gamingModeItem.Checked = gpuLocked;
+
+            if (gpuLocked)
+            {
+                gpuStateItem.Text = "● Gaming Mode Locked (0 MB VRAM • Local Wake Blocked)";
+                offloadGpuItem.Enabled = false;
+                offloadGpuItem.Text = "GPU Locked Off (0 MB VRAM)";
+                wakeGpuItem.Enabled = true;
+                wakeGpuItem.Text = "Unlock & Wake Strata Engine";
+            }
+            else if (gpuState == "active")
             {
                 int m = secondsRemaining / 60;
                 int s = secondsRemaining % 60;
-                string offloadText = idleTimeoutMinutes > 0
-                    ? string.Format("🟢 GPU Active (Swift 1.5 Flash-Next • {0}m {1:D2}s idle left)", m, s)
-                    : "🟢 GPU Active (Swift 1.5 Flash-Next • Always in VRAM)";
-                gpuStateItem.Text = offloadText;
+                gpuStateItem.Text = idleTimeoutMinutes > 0
+                    ? string.Format("● GPU Active ({0} • {1}m {2:D2}s idle left)", activeModelName, m, s)
+                    : string.Format("● GPU Active ({0} • Always in VRAM)", activeModelName);
                 offloadGpuItem.Enabled = true;
-                offloadGpuItem.Text = "💤 Offload GPU Now (Free 100% VRAM)";
+                offloadGpuItem.Text = "Offload GPU Now (Free 100% VRAM)";
                 wakeGpuItem.Enabled = false;
-                wakeGpuItem.Text = "⚡ GPU Active & Ready";
+                wakeGpuItem.Text = "GPU Active & Ready";
             }
             else if (gpuState == "standby")
             {
-                gpuStateItem.Text = "🌙 GPU Standby (0 MB VRAM • Wakes on prompt)";
+                gpuStateItem.Text = "● GPU Standby (0 MB VRAM • Wakes only on local prompt)";
                 offloadGpuItem.Enabled = false;
-                offloadGpuItem.Text = "💤 GPU Already Offloaded (0 MB VRAM)";
+                offloadGpuItem.Text = "GPU Already Offloaded (0 MB VRAM)";
                 wakeGpuItem.Enabled = true;
-                wakeGpuItem.Text = "⚡ Wake Strata GPU Engine Now";
+                wakeGpuItem.Text = "Wake Strata GPU Engine Now";
             }
             else if (gpuState == "waking")
             {
-                gpuStateItem.Text = "⚡ Waking Strata GPU Engine (Port 8080)...";
+                gpuStateItem.Text = string.Format("● Waking {0} onto GPU (Port 8080)...", activeModelName);
                 offloadGpuItem.Enabled = false;
                 wakeGpuItem.Enabled = false;
             }
             else
             {
-                gpuStateItem.Text = "🔴 Central Brain Offline / Starting...";
+                gpuStateItem.Text = "● Central Brain Offline / Connecting...";
                 offloadGpuItem.Enabled = false;
                 wakeGpuItem.Enabled = false;
             }
 
-            // Update timer checkmarks
             foreach (ToolStripItem item in timerSubmenu.DropDownItems)
             {
                 var menuItem = item as ToolStripMenuItem;
@@ -388,7 +467,6 @@ namespace LocalGravityTray
                 }
             }
 
-            // Update auto-start checkmark
             autoStartItem.Checked = IsAutoStartEnabled();
         }
 
@@ -417,7 +495,18 @@ namespace LocalGravityTray
                 {
                     string runtimeDir = Path.Combine(repoDir, ".runtime");
                     if (!Directory.Exists(runtimeDir)) Directory.CreateDirectory(runtimeDir);
-                    File.AppendAllText(Path.Combine(runtimeDir, "tray.log"), stamped + Environment.NewLine);
+                    string logPath = Path.Combine(runtimeDir, "tray.log");
+                    if (File.Exists(logPath))
+                    {
+                        FileInfo fi = new FileInfo(logPath);
+                        if (fi.Length > MaxLogFileBytes)
+                        {
+                            string bakPath = logPath + ".bak";
+                            if (File.Exists(bakPath)) File.Delete(bakPath);
+                            File.Move(logPath, bakPath);
+                        }
+                    }
+                    File.AppendAllText(logPath, stamped + Environment.NewLine, Encoding.UTF8);
                 }
                 catch { }
             }
@@ -428,78 +517,126 @@ namespace LocalGravityTray
             }
         }
 
-        private void StartBrainProcess()
+        private bool IsExternalBrainHealthy()
         {
             try
             {
-                AppendLog("[Supervisor] Spawning LocalGravity Central Brain 2.0...");
-                string launchScript = Path.Combine(repoDir, "launch.mjs");
-                string nodeExe = ResolveNodeExe();
-
-                var psi = new ProcessStartInfo
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:3390/api/health");
+                req.Timeout = 900;
+                req.Method = "GET";
+                using (var resp = (HttpWebResponse)req.GetResponse())
                 {
-                    FileName = nodeExe,
-                    Arguments = string.Format("\"{0}\" --foreground --headless", launchScript),
-                    WorkingDirectory = repoDir,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
-                };
+                    return resp.StatusCode == HttpStatusCode.OK;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
-                brainProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        private void EnsureBrainRunning()
+        {
+            if (IsExternalBrainHealthy())
+            {
+                attachedExternalBrain = true;
+                AppendLog("[Supervisor] Attached to existing Central Brain running on port 3390.");
+                return;
+            }
+            StartBrainProcess();
+        }
 
-                brainProcess.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                    if (e.Data != null) AppendLog(e.Data);
-                };
+        private void StartBrainProcess()
+        {
+            lock (spawnLock)
+            {
+                if (isIntentionalShutdown) return;
+                if (brainProcess != null && !brainProcess.HasExited) return;
 
-                brainProcess.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                    if (e.Data != null) AppendLog(e.Data);
-                };
-
-                brainProcess.Exited += delegate(object s, EventArgs e) {
-                    int exitCode = 0;
-                    try { exitCode = brainProcess.ExitCode; } catch { }
-
-                    AppendLog(string.Format("[Supervisor] Central Brain process exited with code {0}.", exitCode));
-
-                    if (isIntentionalShutdown)
+                try
+                {
+                    string launchScript = Path.Combine(repoDir, "launch.mjs");
+                    if (!File.Exists(launchScript))
                     {
+                        AppendLog(string.Format("[Supervisor ERROR] launch.mjs not found in {0}", repoDir));
                         return;
                     }
 
-                    if (exitCode == 42)
-                    {
-                        // Code 42: Self-restart triggered from chat or supervisor!
-                        AppendLog("[Supervisor] Central Brain requested self-restart (code 42). Rebooting in 500ms...");
-                        ShowNotification("LocalGravity", "Central Brain is reloading with updated code...");
-                        Thread.Sleep(500);
-                        StartBrainProcess();
-                    }
-                    else
-                    {
-                        // Unexpected termination: auto-recover after 2 seconds
-                        AppendLog("[Supervisor] Central Brain terminated unexpectedly. Auto-recovering in 2s...");
-                        Thread.Sleep(2000);
-                        StartBrainProcess();
-                    }
-                };
+                    attachedExternalBrain = false;
+                    AppendLog("[Supervisor] Spawning LocalGravity Central Brain...");
+                    string nodeExe = ResolveNodeExe();
 
-                brainProcess.Start();
-                brainProcess.BeginOutputReadLine();
-                brainProcess.BeginErrorReadLine();
-                AppendLog(string.Format("[Supervisor] Central Brain started (PID: {0}).", brainProcess.Id));
-            }
-            catch (Exception ex)
-            {
-                AppendLog(string.Format("[Supervisor ERROR] Failed to spawn Central Brain: {0}", ex.Message));
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = nodeExe,
+                        Arguments = string.Format("\"{0}\" --foreground --headless", launchScript),
+                        WorkingDirectory = repoDir,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8
+                    };
+
+                    var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+
+                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) AppendLog(e.Data);
+                    };
+
+                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) AppendLog(e.Data);
+                    };
+
+                    proc.Exited += delegate(object s, EventArgs e)
+                    {
+                        int exitCode = 0;
+                        try { exitCode = proc.ExitCode; } catch { }
+
+                        AppendLog(string.Format("[Supervisor] Central Brain process exited with code {0}.", exitCode));
+                        if (isIntentionalShutdown) return;
+
+                        if (exitCode == 42)
+                        {
+                            consecutiveFailures = 0;
+                            AppendLog("[Supervisor] Central Brain requested self-restart (code 42). Rebooting in 500ms...");
+                            ShowNotification("LocalGravity", "Central Brain is reloading with updated code...");
+                            Thread.Sleep(500);
+                            StartBrainProcess();
+                        }
+                        else
+                        {
+                            consecutiveFailures++;
+                            int delayMs = consecutiveFailures <= 1 ? 2000 : (consecutiveFailures == 2 ? 5000 : 15000);
+                            AppendLog(string.Format("[Supervisor] Central Brain terminated unexpectedly (attempt #{0}). Recovering in {1}ms...", consecutiveFailures, delayMs));
+                            Thread.Sleep(delayMs);
+                            EnsureBrainRunning();
+                        }
+                    };
+
+                    brainProcess = proc;
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    AppendLog(string.Format("[Supervisor] Central Brain started (PID: {0}).", proc.Id));
+                }
+                catch (Exception ex)
+                {
+                    AppendLog(string.Format("[Supervisor ERROR] Failed to spawn Central Brain: {0}", ex.Message));
+                }
             }
         }
 
         private void OnPollTick(object sender, EventArgs e)
         {
+            if (Interlocked.CompareExchange(ref pollInFlight, 1, 0) != 0)
+            {
+                return;
+            }
+
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 try
@@ -509,56 +646,73 @@ namespace LocalGravityTray
                     req.Method = "GET";
 
                     using (var resp = req.GetResponse())
-                    using (var reader = new StreamReader(resp.GetResponseStream()))
+                    using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
                         string json = reader.ReadToEnd();
+                        consecutiveFailures = 0;
                         ParseStatusAndUpdateUi(json);
                     }
                 }
                 catch
                 {
-                    UpdateTrayState("offline", 0, 15);
+                    UpdateTrayState("offline", false, "Qwen4-35B-A3B", 0, idleTimeoutMinutes);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref pollInFlight, 0);
                 }
             });
         }
 
         private void ParseStatusAndUpdateUi(string json)
         {
-            var stateMatch = Regex.Match(json, "\"gpuState\"\\s*:\\s*\"([^\"]+)\"");
-            var secMatch = Regex.Match(json, "\"secondsRemaining\"\\s*:\\s*(\\d+)");
-            var timeoutMatch = Regex.Match(json, "\"idleTimeoutMinutes\"\\s*:\\s*(\\d+)");
+            Match stateMatch = Regex.Match(json, "\"gpuState\"\\s*:\\s*\"([^\"]+)\"");
+            Match lockMatch = Regex.Match(json, "\"gpuLocked\"\\s*:\\s*(true|false)");
+            Match modelMatch = Regex.Match(json, "\"activeModel\"\\s*:\\s*\"([^\"]+)\"");
+            Match secMatch = Regex.Match(json, "\"secondsRemaining\"\\s*:\\s*(\\d+)");
+            Match timeoutMatch = Regex.Match(json, "\"idleTimeoutMinutes\"\\s*:\\s*(\\d+)");
 
             string state = stateMatch.Success ? stateMatch.Groups[1].Value : "standby";
+            bool locked = lockMatch.Success && string.Equals(lockMatch.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+            if (locked && state == "standby") state = "locked";
+            string model = modelMatch.Success ? modelMatch.Groups[1].Value : "Qwen4-35B-A3B";
             int sec = secMatch.Success ? int.Parse(secMatch.Groups[1].Value) : 0;
             int timeout = timeoutMatch.Success ? int.Parse(timeoutMatch.Groups[1].Value) : 15;
 
-            UpdateTrayState(state, sec, timeout);
+            UpdateTrayState(state, locked, model, sec, timeout);
         }
 
-        private void UpdateTrayState(string state, int sec, int timeout)
+        private void UpdateTrayState(string state, bool locked, string model, int sec, int timeout)
         {
             if (uiContext != null)
             {
                 uiContext.Post(delegate
                 {
-                    ApplyTrayState(state, sec, timeout);
+                    ApplyTrayState(state, locked, model, sec, timeout);
                 }, null);
             }
             else
             {
-                ApplyTrayState(state, sec, timeout);
+                ApplyTrayState(state, locked, model, sec, timeout);
             }
         }
 
-        private void ApplyTrayState(string state, int sec, int timeout)
+        private void ApplyTrayState(string state, bool locked, string model, int sec, int timeout)
         {
             gpuState = state;
+            gpuLocked = locked;
+            if (!string.IsNullOrEmpty(model)) activeModelName = model;
             secondsRemaining = sec;
             idleTimeoutMinutes = timeout;
 
             string tooltipText;
+            string iconKey = locked ? "locked" : state;
 
-            if (state == "active")
+            if (locked)
+            {
+                tooltipText = "LocalGravity — Gaming Mode (GPU Locked Off)";
+            }
+            else if (state == "active")
             {
                 if (timeout > 0 && sec > 0)
                 {
@@ -568,16 +722,16 @@ namespace LocalGravityTray
                 }
                 else
                 {
-                    tooltipText = "LocalGravity — GPU Active (Swift 1.5 Flash-Next)";
+                    tooltipText = string.Format("LocalGravity — GPU Active ({0})", activeModelName);
                 }
             }
             else if (state == "standby")
             {
-                tooltipText = "LocalGravity — Standby (0 MB VRAM • Auto-wakes)";
+                tooltipText = "LocalGravity — Standby (0 MB VRAM)";
             }
             else if (state == "waking")
             {
-                tooltipText = "LocalGravity — ⚡ Waking Strata Engine...";
+                tooltipText = string.Format("LocalGravity — Waking {0}...", activeModelName);
             }
             else
             {
@@ -588,16 +742,15 @@ namespace LocalGravityTray
             {
                 try
                 {
-                    // Truncate tooltip safely to 63 chars max
                     trayIcon.Text = tooltipText.Length > 63 ? tooltipText.Substring(0, 60) + "..." : tooltipText;
 
-                    // Switch icon reference ONLY when state changes (zero GDI allocations!)
-                    if (currentIconState != state)
+                    if (currentIconState != iconKey)
                     {
-                        currentIconState = state;
-                        if (state == "active") trayIcon.Icon = iconActive;
-                        else if (state == "standby") trayIcon.Icon = iconStandby;
-                        else if (state == "waking") trayIcon.Icon = iconWaking;
+                        currentIconState = iconKey;
+                        if (iconKey == "locked") trayIcon.Icon = iconLocked;
+                        else if (iconKey == "active") trayIcon.Icon = iconActive;
+                        else if (iconKey == "standby") trayIcon.Icon = iconStandby;
+                        else if (iconKey == "waking") trayIcon.Icon = iconWaking;
                         else trayIcon.Icon = iconOffline;
                     }
                 }
@@ -609,12 +762,36 @@ namespace LocalGravityTray
         {
             try
             {
-                Process.Start(new ProcessStartInfo(localUrl) { UseShellExecute = true });
+                string localExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LocalGravity.exe");
+                if (File.Exists(localExe))
+                {
+                    Process.Start(new ProcessStartInfo(localExe) { UseShellExecute = true });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(localUrl) { UseShellExecute = true });
+                }
             }
             catch (Exception ex)
             {
                 MessageBox.Show(string.Format("Failed to open workspace: {0}", ex.Message), "LocalGravity", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        public void ToggleGamingMode()
+        {
+            bool nextLocked = !gpuLocked;
+            AppendLog(string.Format("[Tray] Gaming Mode (GPU Lock) -> {0}", nextLocked ? "LOCKED" : "UNLOCKED"));
+            gpuLocked = nextLocked;
+            if (nextLocked)
+            {
+                ShowNotification("LocalGravity Gaming Mode", "GPU locked off (0 MB VRAM). Strata will not auto-wake while gaming.");
+            }
+            else
+            {
+                ShowNotification("LocalGravity", "Gaming Mode disabled. Strata remains in Standby until prompted.");
+            }
+            PostApi("http://127.0.0.1:3390/api/gpu/lock", string.Format("{{\"locked\":{0}}}", nextLocked ? "true" : "false"), 15000);
         }
 
         public void RestartCentralBrain()
@@ -624,26 +801,31 @@ namespace LocalGravityTray
 
             ThreadPool.QueueUserWorkItem(delegate(object s)
             {
-                // Attempt graceful restart API
-                PostApiDirect("http://127.0.0.1:3390/api/system/restart", "{}");
+                PostApiDirect("http://127.0.0.1:3390/api/system/restart", "{}", 5000);
 
-                // Wait up to 1200ms for graceful exit
-                for (int i = 0; i < 12; i++)
+                for (int i = 0; i < 15; i++)
                 {
                     Thread.Sleep(100);
                     if (brainProcess == null || brainProcess.HasExited) break;
                 }
 
-                // If still running or frozen, forcefully terminate
                 if (brainProcess != null && !brainProcess.HasExited)
                 {
                     AppendLog("[Supervisor] Graceful restart timed out. Force-terminating Brain process tree...");
                     KillProcessTree(brainProcess.Id);
                 }
 
-                FreePort(3390);
-                Thread.Sleep(300);
-                StartBrainProcess();
+                if (!attachedExternalBrain)
+                {
+                    FreePort(3390);
+                    Thread.Sleep(300);
+                    StartBrainProcess();
+                }
+                else
+                {
+                    Thread.Sleep(1500);
+                    EnsureBrainRunning();
+                }
             });
         }
 
@@ -654,11 +836,11 @@ namespace LocalGravityTray
 
             ThreadPool.QueueUserWorkItem(delegate(object s)
             {
-                PostApiDirect("http://127.0.0.1:3390/api/gpu/offload", "{}");
+                PostApiDirect("http://127.0.0.1:3390/api/gpu/offload", "{}", 15000);
                 Thread.Sleep(800);
                 FreePort(8080);
                 Thread.Sleep(400);
-                PostApiDirect("http://127.0.0.1:3390/api/gpu/wake", "{}");
+                PostApiDirect("http://127.0.0.1:3390/api/gpu/wake", "{}", 120000);
             });
         }
 
@@ -684,41 +866,42 @@ namespace LocalGravityTray
         {
             AppendLog("[Tray] Manual GPU offload requested.");
             ShowNotification("LocalGravity", "Offloading GPU VRAM (Standby mode)...");
-            PostApi("http://127.0.0.1:3390/api/gpu/offload", "{}");
+            PostApi("http://127.0.0.1:3390/api/gpu/offload", "{}", 15000);
         }
 
         public void WakeGpuManual()
         {
             AppendLog("[Tray] Manual GPU wake requested.");
-            ShowNotification("LocalGravity", "Waking Strata GPU Engine (Swift 1.5 Flash-Next)...");
-            PostApi("http://127.0.0.1:3390/api/gpu/wake", "{}");
+            ShowNotification("LocalGravity", string.Format("Waking Strata GPU Engine ({0})...", activeModelName));
+            PostApi("http://127.0.0.1:3390/api/gpu/wake", "{}", 120000);
         }
 
         public void SetIdleTimeout(int minutes)
         {
             AppendLog(string.Format("[Tray] Setting auto-offload timer to {0} minutes.", minutes));
             idleTimeoutMinutes = minutes;
-            PostApi("http://127.0.0.1:3390/api/gpu/timeout", string.Format("{{\"minutes\":{0}}}", minutes));
-            string notice = minutes == 0 ? "Auto-offload disabled (GPU always active)." : string.Format("Auto-offload set to {0} minutes.", minutes);
+            PostApi("http://127.0.0.1:3390/api/gpu/timeout", string.Format("{{\"minutes\":{0}}}", minutes), 5000);
+            string notice = minutes == 0 ? "Auto-offload disabled (GPU stays warm)." : string.Format("Auto-offload set to {0} minutes.", minutes);
             ShowNotification("LocalGravity Settings", notice);
         }
 
-        private void PostApi(string url, string jsonBody)
+        private void PostApi(string url, string jsonBody, int timeoutMs)
         {
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
-                PostApiDirect(url, jsonBody);
+                PostApiDirect(url, jsonBody, timeoutMs);
             });
         }
 
-        private void PostApiDirect(string url, string jsonBody)
+        private void PostApiDirect(string url, string jsonBody, int timeoutMs)
         {
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
                 req.ContentType = "application/json";
-                req.Timeout = 4000;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
                 byte[] bytes = Encoding.UTF8.GetBytes(jsonBody);
                 req.ContentLength = bytes.Length;
                 using (var stream = req.GetRequestStream())
@@ -756,15 +939,16 @@ namespace LocalGravityTray
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                var proc = Process.Start(psi);
-                if (proc != null) proc.WaitForExit(1500);
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc != null) proc.WaitForExit(1500);
+                }
             }
             catch { }
         }
 
         private void FreePort(int port)
         {
-            // Never touch forbidden ports 5000 / 5001
             if (port == 5000 || port == 5001) return;
 
             try
@@ -772,7 +956,7 @@ namespace LocalGravityTray
                 var psi = new ProcessStartInfo
                 {
                     FileName = "netstat.exe",
-                    Arguments = "-ano",
+                    Arguments = "-ano -p tcp",
                     RedirectStandardOutput = true,
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -781,7 +965,7 @@ namespace LocalGravityTray
                 {
                     string outText = p.StandardOutput.ReadToEnd();
                     p.WaitForExit(1000);
-                    string portPattern = ":" + port + @"\s+.*LISTENING\s+(\d+)";
+                    string portPattern = ":" + port + @"(?!\d)\s+.*LISTENING\s+(\d+)";
                     foreach (Match m in Regex.Matches(outText, portPattern, RegexOptions.IgnoreCase))
                     {
                         int pid;
@@ -858,40 +1042,45 @@ namespace LocalGravityTray
             }
         }
 
+        private void DisposeIcons()
+        {
+            try { if (iconActive != null) iconActive.Dispose(); } catch { }
+            try { if (iconStandby != null) iconStandby.Dispose(); } catch { }
+            try { if (iconWaking != null) iconWaking.Dispose(); } catch { }
+            try { if (iconLocked != null) iconLocked.Dispose(); } catch { }
+            try { if (iconOffline != null) iconOffline.Dispose(); } catch { }
+            try { if (baseAppIcon != null) baseAppIcon.Dispose(); } catch { }
+        }
+
         private void QuitApplication()
         {
             isIntentionalShutdown = true;
-            if (pollTimer != null) pollTimer.Stop();
+            if (pollTimer != null)
+            {
+                pollTimer.Stop();
+                pollTimer.Dispose();
+            }
 
             if (trayIcon != null)
             {
                 trayIcon.Visible = false;
+                trayIcon.Dispose();
+                trayIcon = null;
             }
 
             AppendLog("[Supervisor] Shutting down LocalGravity completely...");
 
-            // Send shutdown to brain (which offloads GPU VRAM cleanly)
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:3390/api/system/shutdown");
-                req.Method = "POST";
-                req.Timeout = 1200;
-                req.ContentLength = 0;
-                using (var resp = req.GetResponse()) { }
-            }
-            catch { }
-
+            PostApiDirect("http://127.0.0.1:3390/api/system/shutdown", "{}", 2000);
             Thread.Sleep(300);
 
-            // Clean up child brain process tree if still running
             if (brainProcess != null && !brainProcess.HasExited)
             {
                 KillProcessTree(brainProcess.Id);
             }
 
-            // Ensure ports 3390 and 8080 are released
             FreePort(3390);
             FreePort(8080);
+            DisposeIcons();
 
             Application.Exit();
         }
@@ -906,7 +1095,7 @@ namespace LocalGravityTray
 
         public LogViewerForm(List<string> initialLogs, Icon icon, Action onRestart)
         {
-            Text = "LocalGravity 2.0 — Live Console & Engine Logs";
+            Text = "LocalGravity — Live Console & Engine Logs";
             Width = 880;
             Height = 560;
             BackColor = Color.FromArgb(18, 19, 22);
@@ -925,7 +1114,7 @@ namespace LocalGravityTray
 
             btnCopy = new Button
             {
-                Text = "📋 Copy All",
+                Text = "Copy All",
                 Location = new Point(10, 7),
                 Size = new Size(95, 27),
                 FlatStyle = FlatStyle.Flat,
@@ -934,14 +1123,15 @@ namespace LocalGravityTray
                 Cursor = Cursors.Hand
             };
             btnCopy.FlatAppearance.BorderColor = Color.FromArgb(50, 54, 62);
-            btnCopy.Click += delegate(object s, EventArgs e) {
+            btnCopy.Click += delegate(object s, EventArgs e)
+            {
                 if (!string.IsNullOrEmpty(txtLogs.Text))
                     Clipboard.SetText(txtLogs.Text);
             };
 
             btnClear = new Button
             {
-                Text = "🧹 Clear View",
+                Text = "Clear View",
                 Location = new Point(115, 7),
                 Size = new Size(100, 27),
                 FlatStyle = FlatStyle.Flat,
@@ -954,7 +1144,7 @@ namespace LocalGravityTray
 
             btnRestart = new Button
             {
-                Text = "🔄 Restart Brain",
+                Text = "Restart Brain",
                 Location = new Point(225, 7),
                 Size = new Size(110, 27),
                 FlatStyle = FlatStyle.Flat,
@@ -963,7 +1153,8 @@ namespace LocalGravityTray
                 Cursor = Cursors.Hand
             };
             btnRestart.FlatAppearance.BorderColor = Color.FromArgb(50, 54, 62);
-            btnRestart.Click += delegate(object s, EventArgs e) {
+            btnRestart.Click += delegate(object s, EventArgs e)
+            {
                 if (onRestart != null) onRestart();
             };
 

@@ -14,7 +14,44 @@ export const execute: BuiltinToolHandler = async (args, ctx, exec) => {
   let logPath = '';
   if (target === 'strata') {
     const localAppData = process.env.LOCALAPPDATA || 'C:\\Users\\Sue\\AppData\\Local';
-    logPath = path.join(localAppData, 'Strata', 'launch', 'iq3_s-64k.engine.log');
+    const installDir = path.join(localAppData, 'Strata', 'install');
+    const launchDir = path.join(localAppData, 'Strata', 'launch');
+
+    const pickNewestLog = (dir: string, pattern: RegExp): string => {
+      if (!fs.existsSync(dir)) return '';
+      const candidates = fs
+        .readdirSync(dir)
+        .filter((f) => pattern.test(f))
+        .map((f) => {
+          const full = path.join(dir, f);
+          try {
+            return { full, mtime: fs.statSync(full).mtimeMs };
+          } catch {
+            return null;
+          }
+        })
+        .filter((x): x is { full: string; mtime: number } => Boolean(x))
+        .sort((a, b) => b.mtime - a.mtime);
+      return candidates.length > 0 ? candidates[0].full : '';
+    };
+
+    const defaultCfgPath = path.join(installDir, 'strata-qwen4-35b-a3b.json');
+    if (fs.existsSync(defaultCfgPath)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(defaultCfgPath, 'utf-8'));
+        if (typeof cfg?.log === 'string' && fs.existsSync(cfg.log)) {
+          logPath = cfg.log;
+        }
+      } catch {}
+    }
+    if (!logPath) logPath = pickNewestLog(installDir, /\.log$/i);
+    if (!logPath) logPath = pickNewestLog(launchDir, /\.(engine\.log|log)$/i);
+    if (!logPath) {
+      const runtimeStrata = path.resolve(ctx.workspaceRoot, '.runtime', 'strata.log');
+      logPath = fs.existsSync(runtimeStrata)
+        ? runtimeStrata
+        : path.resolve(ctx.workspaceRoot, '.runtime', 'tray.log');
+    }
   } else if (target === 'tray') {
     logPath = path.resolve(ctx.workspaceRoot, '.runtime', 'tray.log');
   } else {

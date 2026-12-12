@@ -85,6 +85,7 @@ export class LlamaMoESidecar {
   private wakeTargetProfile: StrataProfileId | null = null;
   private wakeAbortController: AbortController | null = null;
   private offloadPromise: Promise<void> | null = null;
+  private gpuLocked = false;
   private startupTimeoutMs: number;
   private pollIntervalMs: number;
   private offloadPollIntervalMs: number;
@@ -162,6 +163,14 @@ export class LlamaMoESidecar {
 
   public isWaking(): boolean {
     return Boolean(this.wakePromise) || this.state === 'waking';
+  }
+
+  public isGpuLocked(): boolean {
+    return this.gpuLocked;
+  }
+
+  public setGpuLocked(locked: boolean): void {
+    this.gpuLocked = locked;
   }
 
   public isOffloaded(): boolean {
@@ -247,6 +256,10 @@ export class LlamaMoESidecar {
    * holds the requested model's hot layers while 128 GB SysRAM keeps weights warm.
    */
   public async ensureRunning(requestedProfile: StrataProfileId = 'qwen4-35b-a3b'): Promise<boolean> {
+    if (this.gpuLocked) {
+      this.appendLog('[LlamaMoE] Wake blocked — GPU is locked in Gaming Mode (0 MB VRAM).');
+      return false;
+    }
     const resolved = this.resolveProfileConfig(requestedProfile);
     const targetProfile = resolved.profile;
 

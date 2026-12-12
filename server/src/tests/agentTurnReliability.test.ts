@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LocalGravityDB } from '../db/database.js';
-import { SharedTerminalManager } from '../terminal/terminalManager.js';
+import { SharedTerminalManager, unwrapWindowsPowerShellCommand } from '../terminal/terminalManager.js';
 import { BuiltinToolExecutor } from '../tools/builtinTools.js';
 import { BUILTIN_TOOLS_SCHEMA, SWARM_TOOLS_SCHEMA } from '../tools/builtinToolsSchema.js';
+import { resolveTerminalTimeoutMs } from '../tools/handlers/systemTools.js';
 import {
   DEFAULT_CORE_TOOL_NAMES,
   PI_CORE_TOOL_NAMES,
@@ -17,7 +18,12 @@ import { detectPrematureStop, READ_ONLY_INSPECTION_TOOLS } from '../agent/premat
 import { computeAdaptiveThinkingConfig } from '../agent/adaptiveCot.js';
 import { autoCompactMessages, measureMessageLength } from '../utils/autoCompactor.js';
 import type { PrunableMessage } from '../utils/messagePruning.js';
-import { createPromptTurnHandler, formatToolExecutionOutput } from '../agent/promptTurn.js';
+import {
+  createPromptTurnHandler,
+  formatToolExecutionOutput,
+  isReadOnlyToolCall,
+  stripLeakedToolCallXml,
+} from '../agent/promptTurn.js';
 import * as invokeSubagentHandler from '../tools/handlers/invokeSubagent.js';
 
 async function runAgentTurnReliabilityTests() {
@@ -410,6 +416,78 @@ async function runAgentTurnReliabilityTests() {
       observedSecondStepMessages[assistantToolIdx + 3]?.content.includes('[stderr]\nminor notice'),
       'Both stdout and stderr must be preserved in tool output'
     );
+
+    // 10. Unity/Terminal/Loop-Guard Reliability Overhaul checks
+    const wrapped = 'powershell.exe -NoProfile -Command "Get-ChildItem | ForEach-Object { $_.FullName }"';
+    assert.equal(
+      unwrapWindowsPowerShellCommand(wrapped),
+      'Get-ChildItem | ForEach-Object { $_.FullName }'
+    );
+    assert.equal(unwrapWindowsPowerShellCommand('Get-Process | Select-Object Id'), 'Get-Process | Select-Object Id');
+
+    assert.equal(resolveTerminalTimeoutMs('Get-ChildItem'), 60000);
+    assert.equal(resolveTerminalTimeoutMs('Start-Process "E:\\Unity\\Editors\\6000.6.10f1\\Editor\\Unity.exe" -Wait'), 240000);
+    assert.equal(resolveTerminalTimeoutMs('Get-ChildItem', 300000), 300000);
+    assert.equal(resolveTerminalTimeoutMs('Get-ChildItem', 9999999), 600000);
+
+    assert.equal(isReadOnlyToolCall('list_directory', { path: '.' }), true);
+    assert.equal(isReadOnlyToolCall('search_codebase', { query: 'Foo' }), true);
+    assert.equal(isReadOnlyToolCall('read_skill', { name: 'unity_engine' }), true);
+    assert.equal(isReadOnlyToolCall('run_terminal', { command: 'Get-Content build.log | Select-String error' }), true);
+    assert.equal(isReadOnlyToolCall('run_terminal', { command: 'Start-Process Unity.exe -Wait' }), false);
+    assert.equal(isReadOnlyToolCall('write_file', { path: 'a.cs' }), false);
+
+    assert.equal(
+      stripLeakedToolCallXml('Done.\n<tool_call>\n<function=run_terminal>\n<parameter=command>dir</parameter>\n</function>\n</tool_call>'),
+      'Done.'
+    );
+    assert.equal(
+      stripLeakedToolCallXml('<tool_call>\n<function=read_file>'),
+      ''
+    );
+
+    const unityFollowupScoped = selectScopedTools({
+      prompt: 'Now build the 3d horse race game',
+      recentContext: 'Unity MCP\nLooking up unity-mcp instances for Horse3D',
+      builtinTools: BUILTIN_TOOLS_SCHEMA,
+      skillTools: SKILL_TOOLS_SCHEMA,
+      mcpTools: [{ type: 'function', function: { name: 'mcp_unity-mcp_manage_scene' } }],
+    });
+    assert.ok(
+      unityFollowupScoped.some((t) => t.function?.name === 'mcp_unity-mcp_manage_scene'),
+      'Follow-up turn in Unity thread must keep mcp_unity-mcp tools unlocked'
+    );
+
+    const unrealFollowupScoped = selectScopedTools({
+      prompt: 'Add a Niagara boost trail to the horse',
+      recentContext: 'C:/Projects/NeonDerbyUE/NeonDerby.uproject',
+      builtinTools: BUILTIN_TOOLS_SCHEMA,
+      skillTools: SKILL_TOOLS_SCHEMA,
+      mcpTools: [{ type: 'function', function: { name: 'mcp_unreal-mcp_editor_run_python' } }],
+    });
+    assert.ok(
+      unrealFollowupScoped.some((t) => t.function?.name === 'mcp_unreal-mcp_editor_run_python'),
+      'Follow-up turn in Unreal project must keep mcp_unreal-mcp tools unlocked'
+    );
+
+    const godotFollowupScoped = selectScopedTools({
+      prompt: 'Add jumping animation to the racer',
+      recentContext: 'C:/Projects/NeonDerbyGodot/project.godot',
+      builtinTools: BUILTIN_TOOLS_SCHEMA,
+      skillTools: SKILL_TOOLS_SCHEMA,
+      mcpTools: [{ type: 'function', function: { name: 'mcp_godot-mcp_add_node' } }],
+    });
+    assert.ok(
+      godotFollowupScoped.some((t) => t.function?.name === 'mcp_godot-mcp_add_node'),
+      'Follow-up turn in Godot project must keep mcp_godot-mcp tools unlocked'
+    );
+
+    assert.equal(resolveTerminalTimeoutMs('UnrealEditor-Cmd.exe Game.uproject -run=pythonscript'), 240000);
+    assert.equal(resolveTerminalTimeoutMs('RunUAT.bat BuildCookRun -project=Game.uproject'), 240000);
+    assert.equal(resolveTerminalTimeoutMs('Godot_v4.7.2-stable_win64_console.exe --headless --quit'), 240000);
+    assert.equal(isReadOnlyToolCall('mcp_unreal-mcp_editor_get_world_outliner', {}), true);
+    assert.equal(isReadOnlyToolCall('mcp_godot-mcp_get_debug_output', {}), true);
+    assert.equal(isReadOnlyToolCall('run_terminal', { command: 'UnrealEditor-Cmd.exe Game.uproject' }), false);
 
     console.log('✅ All Wave 2 Agent, Compaction, Tools & Slash Commands Reliability Tests PASSED');
   } finally {

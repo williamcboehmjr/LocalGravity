@@ -40,6 +40,7 @@ interface TelemetryState {
   lastPromptEvalTokPerSec?: number;
   lastPromptTokens?: number;
   lastCompletionTokens?: number;
+  lastCacheTokens?: number;
   lastLatencyMs?: number;
   kvBudgetTokens?: number;
   lastSwapDurationMs: number;

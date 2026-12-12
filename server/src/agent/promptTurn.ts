@@ -26,6 +26,69 @@ import { SKILL_TOOLS_SCHEMA } from '../skills/skillManager.js';
 import { selectScopedTools } from '../tools/toolScoper.js';
 import { ComfyCompanionManager } from '../tools/handlers/comfyui/comfyCompanion.js';
 
+const READ_ONLY_INSPECTION_TOOLS = new Set([
+  'read_file',
+  'list_dir',
+  'list_directory',
+  'search_code',
+  'search_codebase',
+  'find_files',
+  'code_outline',
+  'git_status',
+  'git_diff',
+  'grep_search',
+  'read_harness',
+  'list_skills',
+  'read_skill',
+  'search_sessions',
+  'inspect_system',
+  'inspect_models',
+  'read_system_logs',
+  'mcp_unity-mcp_read_console',
+  'mcp_unity-mcp_find_gameobjects',
+  'mcp_unreal-mcp_editor_project_info',
+  'mcp_unreal-mcp_editor_get_map_info',
+  'mcp_unreal-mcp_editor_get_world_outliner',
+  'mcp_unreal-mcp_editor_list_assets',
+  'mcp_unreal-mcp_editor_search_assets',
+  'mcp_unreal-mcp_editor_get_asset_info',
+  'mcp_unreal-mcp_editor_validate_assets',
+  'mcp_godot-mcp_get_godot_version',
+  'mcp_godot-mcp_list_projects',
+  'mcp_godot-mcp_get_project_info',
+  'mcp_godot-mcp_get_debug_output',
+]);
+
+const MUTATING_TERMINAL_RE =
+  /(\b(Set-Content|Add-Content|Out-File|Remove-Item|New-Item|Move-Item|Copy-Item|mkdir|rmdir|rm|mv|cp|touch|Unity\.exe|UnrealEditor-Cmd|UnrealEditor|RunUAT|Godot_v4|godot|Start-Process|Stop-Process|npm|npx|tsc|node|python|uvx|pip|dotnet|msbuild|cargo|gradle|cmake|git\s+(add|commit|push|checkout|switch|merge|reset|tag)|Invoke-RestMethod)\b|(?<!-)>(?!=)|>>)/i;
+const READ_ONLY_TERMINAL_RE =
+  /\b(Get-ChildItem|Get-Content|Select-String|Test-Path|Get-Process|Get-Item|Get-CimInstance|Get-Location|dir|ls|cat|type|head|tail|where|pwd|git\s+(status|log|diff|branch))\b/i;
+
+export function isReadOnlyToolCall(toolName: string, args?: any): boolean {
+  if (READ_ONLY_INSPECTION_TOOLS.has(toolName)) return true;
+  if (toolName === 'run_terminal') {
+    const cmd = String(args?.command || '').trim();
+    if (!cmd) return true;
+    if (MUTATING_TERMINAL_RE.test(cmd)) return false;
+    return READ_ONLY_TERMINAL_RE.test(cmd);
+  }
+  return false;
+}
+
+export function stripLeakedToolCallXml(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+    .replace(/<tool_call>[\s\S]*$/gi, '')
+    .replace(/<function=[^>]*>[\s\S]*?<\/function>/gi, '')
+    .replace(/<function=[\s\S]*$/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+const EDIT_INTENT_RE =
+  /\b(fix|patch|edit|refactor|implement|build|create|add|update|change|modify|write|remove|delete|bug|clean\s*up)\b/i;
+
 export type TurnPhaseName =
   | 'queued'
   | 'prefilling'
@@ -133,7 +196,9 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
     const effectiveCompanionBrain = companionMgr.resolveEffectiveBrain(studioCfg);
     const effectiveOllamaModel = companionMgr.resolveOllamaModel(studioCfg);
     const isComfyStudioTurn =
-      slashInfo.command === '/comfy' || (studioCfg.studioMode && !slashInfo.command);
+      slashInfo.command === '/comfy' ||
+      Boolean(slashInfo.preferredWorkflow) ||
+      (studioCfg.studioMode && !slashInfo.command);
 
     const userMsg = db.createMessage({
       thread_id: thread.id,
@@ -419,10 +484,14 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       let stepWindowCount = 0;
       let hitWindowCap = false;
       let consecutiveErrorSteps = 0;
+      let consecutiveReadOnlySteps = 0;
+      let mutatingToolCallsInWindow = 0;
+      const isEditIntentPrompt = EDIT_INTENT_RE.test(promptStr);
       let lastToolSignature = '';
       let repeatedSignatureCount = 0;
       let hitStuckLoop = false;
       const usedToolsInTurn = new Set<string>();
+      const skillsReadInTurn = new Set<string>();
       const repeatTracker = new RepeatCallTracker();
       emitSubagentEvents = ['/goal', '/teamwork', '/swarm'].includes(slashInfo.command || '');
 
@@ -557,10 +626,22 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
 
         const includeSwarmBoardTools =
           slashInfo.command === '/swarm' || SwarmManager.getInstance().hasActiveSwarm(thread.id);
+        const recentContext = [
+          project?.name || '',
+          project?.root_path || '',
+          thread?.title || '',
+          ...chatMessages
+            .filter((m: any) => m.role === 'user' || m.role === 'assistant')
+            .slice(-4)
+            .map((m: any) => (typeof m.content === 'string' ? m.content.slice(0, 400) : '')),
+        ]
+          .filter(Boolean)
+          .join('\n');
         const activeTools = isFinalStep
           ? undefined
           : selectScopedTools({
               prompt: slashInfo.cleanPrompt || promptStr,
+              recentContext,
               slashCommand: slashInfo.command,
               forceLean: slashInfo.command === '/lean' || activePreset === 'minimal',
               forceComfyStudio: isComfyStudioTurn,
@@ -573,12 +654,18 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
             });
 
         if (isFinalStep && hasExecutedTools && chatMessages.length > 0) {
-          chatMessages[0] = {
-            ...chatMessages[0],
-            content:
-              chatMessages[0].content +
-              '\n\n[FINAL SYNTHESIS STEP]: You have gathered all needed information from tools. Now write your complete, detailed analysis, code refactoring, and actionable solution for the user.',
-          };
+          const lastMsg = chatMessages[chatMessages.length - 1];
+          const alreadyAppended =
+            lastMsg?.role === 'user' &&
+            typeof lastMsg.content === 'string' &&
+            lastMsg.content.includes('[FINAL SYNTHESIS STEP]:');
+          if (!alreadyAppended) {
+            chatMessages.push({
+              role: 'user',
+              content:
+                '[FINAL SYNTHESIS STEP]: You have gathered all needed information from tools. Now write your complete, detailed analysis, code refactoring, and actionable solution for the user.',
+            });
+          }
         }
 
         const isLocalOrchestrator =
@@ -760,7 +847,22 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
                 }
 
                 try {
-                  const execResult = await tools.executeTool(toolName, toolArgs, {
+                  const requestedSkillName =
+                    toolName === 'read_skill' ? String(toolArgs?.name || '').trim().toLowerCase() : '';
+                  const isDuplicateSkillRead =
+                    Boolean(requestedSkillName) && skillsReadInTurn.has(requestedSkillName);
+                  if (requestedSkillName && !isDuplicateSkillRead) {
+                    skillsReadInTurn.add(requestedSkillName);
+                  }
+
+                  const execResult = isDuplicateSkillRead
+                    ? {
+                        stdout: `[Skill Already Loaded] "${String(toolArgs?.name || requestedSkillName)}" was already read earlier in this turn and remains in context. Do not re-read it — proceed with executing your next concrete file write, edit, or build step.`,
+                        stderr: '',
+                        exitCode: 0,
+                        durationMs: 1,
+                      }
+                    : await tools.executeTool(toolName, toolArgs, {
                     abortSignal: abortController.signal,
                     threadId: thread!.id,
                     messageId: assistantMsg.id,
@@ -917,7 +1019,8 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           break;
         }
 
-        const stepText = deduplicateRepeatedSequences((result.content || '').trim());
+        const rawStepText = deduplicateRepeatedSequences((result.content || '').trim());
+        const stepText = isFinalStep ? stripLeakedToolCallXml(rawStepText) : rawStepText;
 
         if (executedToolsThisStep.length === 0) {
           if (!isFinalStep) {
@@ -1080,9 +1183,39 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           });
         }
 
+        // Anti-overthinking edit-commitment nudge across all budgets + pure-inspection window cap
+        const allReadOnlyThisStep =
+          executedToolsThisStep.length > 0 &&
+          executedToolsThisStep.every((t) => isReadOnlyToolCall(t.toolName, t.arguments));
+        if (allReadOnlyThisStep) {
+          consecutiveReadOnlySteps++;
+        } else {
+          consecutiveReadOnlySteps = 0;
+          if (executedToolsThisStep.length > 0) {
+            mutatingToolCallsInWindow += executedToolsThisStep.filter(
+              (t) => !isReadOnlyToolCall(t.toolName, t.arguments)
+            ).length;
+          }
+        }
+        if (
+          isEditIntentPrompt &&
+          consecutiveReadOnlySteps >= 5 &&
+          consecutiveReadOnlySteps % 5 === 0
+        ) {
+          const escalated =
+            consecutiveReadOnlySteps >= 10
+              ? `[Anti-Overthink ESCALATION]: You have executed ${consecutiveReadOnlySteps} consecutive read-only inspection steps without editing or building. Immediately write/edit code or run a build/test command now, or summarize what is blocked — further pure read-only spinning will halt the turn.`
+              : `[Anti-Overthink Directive]: You have executed ${consecutiveReadOnlySteps} consecutive read-only inspection steps. Stop over-analyzing and commit your first surgical edit (edit_file, apply_diff, or write_file) or run a concrete build/test verification now.`;
+          chatMessages.push({
+            role: 'user',
+            content: escalated,
+          });
+        }
+
         if (!abortController.signal.aborted && step >= MAX_TOOL_STEPS) {
-          if (!isLastWindow) {
+          if (!isLastWindow && (!isEditIntentPrompt || mutatingToolCallsInWindow > 0)) {
             stepWindowCount++;
+            mutatingToolCallsInWindow = 0;
             const windowCompact = autoCompactMessages(chatMessages, compactThreshold, 6, {
               forceCompact: true,
               pruneBudgetChars: compactThreshold,
@@ -1216,7 +1349,9 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
                 });
               },
             });
-            const synthClean = deduplicateRepeatedSequences((synthResult.content || '').trim());
+            const synthClean = stripLeakedToolCallXml(
+              deduplicateRepeatedSequences((synthResult.content || '').trim())
+            );
             if (synthClean) {
               committedFinalContent = synthClean;
             }

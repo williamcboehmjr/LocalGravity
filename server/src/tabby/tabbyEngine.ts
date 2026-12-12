@@ -87,6 +87,7 @@ export class TabbyEngine implements InferenceBackend {
   private connected = false;
   private sysramCache: Record<ModelTier, SysRamWarmStatus>;
   private pinnedBuffers = new Map<string, Buffer>();
+  private gpuLocked = false;
   private idleTimeoutTimer: NodeJS.Timeout | null = null;
   private idleTimeoutMs: number = Number(process.env.LOCALGRAVITY_IDLE_TIMEOUT_MINUTES || 15) * 60 * 1000;
   private idleDeadlineEpochMs: number = Date.now() + Number(process.env.LOCALGRAVITY_IDLE_TIMEOUT_MINUTES || 15) * 60 * 1000;
@@ -386,6 +387,15 @@ export class TabbyEngine implements InferenceBackend {
     const resolvedModelName = this.resolveDiskModelName(newTier);
 
     if (isStrataTier(newTier)) {
+      if (this.gpuLocked) {
+        this.activeTier = newTier;
+        this.connected = false;
+        this.swapStatus = 'idle';
+        throw new InferenceError(
+          'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray or switch to Google AI Studio to run.',
+          { code: 'ENGINE_UNAVAILABLE', retryable: false, provider: 'strata' }
+        );
+      }
       const sidecar = this.getSidecar();
       const targetProfile = getStrataProfileForTier(newTier);
       const ok = await sidecar.ensureRunning(targetProfile);
@@ -552,6 +562,8 @@ export class TabbyEngine implements InferenceBackend {
     secondsRemaining: number;
     isOffloaded: boolean;
     activeTier: ModelTier;
+    gpuLocked: boolean;
+    activeModel: string;
   } {
     const isOffloaded = this.swapStatus === 'idle';
     const remainingMs = Math.max(0, this.idleDeadlineEpochMs - Date.now());
@@ -560,7 +572,24 @@ export class TabbyEngine implements InferenceBackend {
       secondsRemaining: isOffloaded || this.idleTimeoutMs === 0 ? 0 : Math.round(remainingMs / 1000),
       isOffloaded,
       activeTier: this.activeTier,
+      gpuLocked: this.gpuLocked,
+      activeModel: this.resolveDiskModelName(this.activeTier),
     };
+  }
+
+  public isGpuLocked(): boolean {
+    return this.gpuLocked;
+  }
+
+  public async setGpuLocked(locked: boolean): Promise<void> {
+    this.gpuLocked = locked;
+    try {
+      this.getSidecar().setGpuLocked(locked);
+    } catch {}
+    console.log(`[TabbyEngine] Gaming Mode (GPU Lock) ${locked ? 'ENABLED' : 'DISABLED'}`);
+    if (locked) {
+      await this.offloadGpu('gaming_mode_lock');
+    }
   }
 
   public setIdleTimeoutMinutes(minutes: number): void {
@@ -586,6 +615,10 @@ export class TabbyEngine implements InferenceBackend {
   }
 
   public async wakeGpu(): Promise<boolean> {
+    if (this.gpuLocked) {
+      console.log('[TabbyEngine] Wake blocked — GPU is locked in Gaming Mode (0 MB VRAM).');
+      return false;
+    }
     console.log('[TabbyEngine] Wake requested');
     return SwarmTurnScheduler.getInstance().acquireGpuTurn(0, 'wake:gpu', async () => {
       if (isStrataTier(this.activeTier)) {
@@ -1183,6 +1216,18 @@ export class TabbyEngine implements InferenceBackend {
         : getStrataProfileForTier(params.tier);
 
       if (strataMode) {
+        if (this.gpuLocked) {
+          this.connected = false;
+          this.swapStatus = 'idle';
+          throw new InferenceError(
+            'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray or switch to Google AI Studio to run.',
+            {
+              code: 'ENGINE_UNAVAILABLE',
+              retryable: false,
+              provider: 'strata',
+            }
+          );
+        }
         const sidecar = this.getSidecar();
         const healthy = await sidecar.isHealthy();
         if (!healthy || sidecar.getActiveProfile() !== targetProfile || this.swapStatus === 'idle') {

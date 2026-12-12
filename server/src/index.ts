@@ -413,54 +413,10 @@ export async function createDaemonServer(options?: {
     return { stopped: true, abortedCount, threadId, turnId: targetTurnId, messageId: targetMessageId };
   };
 
-  let clientWakeInFlight: Promise<void> | null = null;
   const ensureModelsWarmedOnClientConnect = () => {
-    if (tabby.getBrainProviderConfig().provider === 'google_ai_studio') return;
-    const comfyMgr = ComfyCompanionManager.getInstance();
-    const studioCfg = comfyMgr.getConfig();
-    if (studioCfg.studioMode && comfyMgr.isFastLocalSwapBrain(studioCfg)) {
-      void applyComfyConfigAndSwitch({
-        patch: {},
-        broadcastSync,
-        forceSwitch: true,
-      }).catch(() => {});
-      return;
-    }
-    if (studioCfg.studioMode && comfyMgr.isZeroVramBrain(studioCfg)) {
-      return;
-    }
-    if (!tabby.getIdleStatus().isOffloaded) return;
-    if (clientWakeInFlight) return;
-
-    clientWakeInFlight = (async () => {
-      try {
-        console.log('[Strata] Client connected — waking Strata & loading models into RAM/VRAM...');
-        broadcastSync({
-          type: 'MODEL_STATE',
-          payload: {
-            status: 'swapping',
-            active_tier: tabby.getTelemetry().activeTier,
-            active_model: 'waking',
-            text: 'Waking Strata GPU Engine...',
-          },
-        });
-        void tabby.prewarmInactiveTiersInSysRam();
-        const ok = await tabby.wakeGpu();
-        broadcastSync({
-          type: 'MODEL_STATE',
-          payload: {
-            status: ok ? 'ready' : 'error',
-            active_tier: tabby.getTelemetry().activeTier,
-            active_model: 'Qwen 3.8 Flash-Next High',
-            text: ok ? 'GPU Active & Ready' : 'Failed to wake GPU',
-          },
-        });
-      } catch (err) {
-        console.error('[Strata] Client-connect wake error:', err);
-      } finally {
-        clientWakeInFlight = null;
-      }
-    })();
+    // Strictly on-demand GPU policy: never auto-wake Strata onto VRAM on browser/phone WebSocket reconnects.
+    // Strata wakes only when the user actually sends a local prompt or explicitly clicks Wake in the Tray.
+    return;
   };
 
   const applyBrainProviderUpdate = (update: {
@@ -550,8 +506,14 @@ export async function createDaemonServer(options?: {
   app.get('/api/gpu/status', async () => {
     const sidecar = LlamaMoESidecar.getInstance();
     const idleStatus = tabby.getIdleStatus();
+    const rawState = await sidecar.getState();
+    const gpuState = idleStatus.gpuLocked && rawState === 'standby' ? 'locked' : rawState;
     return {
-      gpuState: await sidecar.getState(),
+      gpuState,
+      gpuLocked: idleStatus.gpuLocked,
+      activeModel: tabby.getTelemetry().activeModel || idleStatus.activeModel,
+      lanUrl: ports.lanUrl,
+      httpsLanUrl: `https://${ports.lanIp}:3443`,
       idleTimeoutMinutes: idleStatus.idleTimeoutMinutes,
       secondsRemaining: idleStatus.secondsRemaining,
       isOffloaded: idleStatus.isOffloaded,
@@ -561,16 +523,39 @@ export async function createDaemonServer(options?: {
     };
   });
 
+  app.post('/api/gpu/lock', async (req) => {
+    const { locked } = (req.body || {}) as { locked?: boolean };
+    const nextLocked = Boolean(locked);
+    await tabby.setGpuLocked(nextLocked);
+    broadcastSync({
+      type: 'MODEL_STATE',
+      payload: {
+        status: 'idle',
+        active_tier: tabby.getTelemetry().activeTier,
+        active_model: nextLocked ? 'gaming_locked' : 'offloaded',
+        text: nextLocked ? 'Gaming Mode — GPU Locked (0 MB VRAM)' : 'GPU Standby (0 MB VRAM)',
+      },
+    });
+    return {
+      success: true,
+      gpuLocked: nextLocked,
+      gpuState: nextLocked ? 'locked' : 'standby',
+    };
+  });
+
   app.post('/api/gpu/offload', async () => {
     await tabby.offloadGpu('manual_api_request');
     broadcastSync({
       type: 'MODEL_STATE',
       payload: { status: 'idle', active_tier: 'high', active_model: 'offloaded', text: 'GPU Offloaded (0 MB VRAM)' },
     });
-    return { success: true, gpuState: 'standby' };
+    return { success: true, gpuState: tabby.isGpuLocked() ? 'locked' : 'standby' };
   });
 
   app.post('/api/gpu/wake', async () => {
+    if (tabby.isGpuLocked()) {
+      await tabby.setGpuLocked(false);
+    }
     broadcastSync({
       type: 'MODEL_STATE',
       payload: { status: 'swapping', active_tier: 'high', active_model: 'waking', text: 'Waking Strata GPU Engine...' },
@@ -581,11 +566,11 @@ export async function createDaemonServer(options?: {
       payload: {
         status: ok ? 'ready' : 'error',
         active_tier: 'high',
-        active_model: 'Qwen4 35B-A3B High',
+        active_model: tabby.getTelemetry().activeModel || 'Qwen4-35B-A3B',
         text: ok ? 'GPU Active & Ready' : 'Failed to wake GPU',
       },
     });
-    return { success: ok, gpuState: ok ? 'active' : 'standby' };
+    return { success: ok, gpuLocked: tabby.isGpuLocked(), gpuState: ok ? 'active' : 'standby' };
   });
 
   app.post('/api/gpu/timeout', async (req) => {
@@ -812,24 +797,24 @@ export async function createDaemonServer(options?: {
 
   const handleWsConnection = (socket: WebSocket, initialThreadId?: string) => {
     syncClients.add(socket);
-    let isAlive = true;
+    let missedPings = 0;
     socket.on('pong', () => {
-      isAlive = true;
+      missedPings = 0;
     });
     socket.on('error', () => {});
     const pingTimer = setInterval(() => {
       if (socket.readyState !== 1) return;
-      if (!isAlive) {
+      if (missedPings >= 2) {
         try {
           socket.terminate();
         } catch {}
         return;
       }
-      isAlive = false;
+      missedPings++;
       try {
         socket.ping();
       } catch {}
-    }, 30_000);
+    }, 25_000);
     pingTimer.unref?.();
 
     // Short 250ms grace window allows a reconnecting client (e.g. Computer C) to assert
@@ -882,9 +867,17 @@ export async function createDaemonServer(options?: {
     );
 
     socket.on('message', async (raw: Buffer) => {
+      missedPings = 0;
       try {
         const msg = JSON.parse(raw.toString('utf-8'));
         const { type, payload } = msg;
+
+        if (type === 'PING') {
+          if (socket.readyState === 1) {
+            socket.send(JSON.stringify({ type: 'PONG', payload: { ts: Date.now() } }));
+          }
+          return;
+        }
 
         if (type === 'SESSION_INIT' || type === 'REQUEST_SYNC') {
           const reqThreadId = payload?.thread_id || payload?.session_id || targetThreadId;
@@ -965,7 +958,7 @@ export async function createDaemonServer(options?: {
             void applyComfyConfigAndSwitch({
               patch: prefPatch,
               broadcastSync,
-              forceSwitch: true,
+              forceSwitch: false,
             }).catch(() => {});
           }
         } else if (type === 'PROMPT_SUBMIT') {
@@ -1206,6 +1199,33 @@ export async function createDaemonServer(options?: {
       .send(pem);
   });
 
+  let httpsHandle: HttpsCompanionHandle | null = null;
+  if (!options?.isolated) {
+    app.addHook('onListen', async () => {
+      try {
+        const addr = app.server.address();
+        const actualPort =
+          addr && typeof addr === 'object' && typeof addr.port === 'number'
+            ? addr.port
+            : ports.daemonPort;
+        httpsHandle = await startHttpsCompanion({
+          repoRoot: REPO_ROOT,
+          targetHttpPort: actualPort,
+          host: ports.daemonHost,
+          preferredHttpsPort: 3443,
+        });
+      } catch (httpsErr: any) {
+        console.warn(`[CentralBrain] HTTPS companion skipped: ${httpsErr?.message || httpsErr}`);
+      }
+    });
+    app.addHook('onClose', async () => {
+      if (httpsHandle) {
+        await httpsHandle.close();
+        httpsHandle = null;
+      }
+    });
+  }
+
   return { app, ports, db, tabby, mcp, skills, terminal, tools, harness, broadcastSync };
 }
 
@@ -1213,7 +1233,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
   createDaemonServer()
     .then(async (ctx) => {
       let shuttingDown = false;
-      let httpsHandle: HttpsCompanionHandle | null = null;
       const gracefulExit = async (signal: string) => {
         if (shuttingDown) return;
         shuttingDown = true;
@@ -1224,7 +1243,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
           ctx.terminal.dispose();
           ComfyCompanionManager.getInstance().stopCpuServer();
           stopManagedOllamaServer();
-          if (httpsHandle) await httpsHandle.close();
           await ctx.app.close();
           ctx.db.close();
         } catch {}
@@ -1234,23 +1252,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
       process.once('SIGTERM', () => void gracefulExit('SIGTERM'));
 
       await ctx.app.listen({ port: ctx.ports.daemonPort, host: ctx.ports.daemonHost });
-      try {
-        httpsHandle = await startHttpsCompanion({
-          repoRoot: REPO_ROOT,
-          targetHttpPort: ctx.ports.daemonPort,
-          host: ctx.ports.daemonHost,
-          preferredHttpsPort: 3443,
-        });
-      } catch (httpsErr: any) {
-        console.warn(`[CentralBrain] HTTPS companion skipped: ${httpsErr?.message || httpsErr}`);
-      }
+      const activeHttps = getActiveHttpsCompanion();
       console.log('==============================================================');
       console.log('🚀 LocalGravity 2.0 Fastify Headless Core Daemon Active');
       console.log(`   Local Desktop URL : ${ctx.ports.localUrl}`);
       console.log(`   LAN / Remote URL  : ${ctx.ports.lanUrl}`);
-      if (httpsHandle) {
-        console.log(`   HTTPS Local URL   : ${httpsHandle.httpsLocalUrl}`);
-        console.log(`   HTTPS LAN URL     : ${httpsHandle.httpsLanUrl} (Self-Signed SAN Cert)`);
+      if (activeHttps) {
+        console.log(`   HTTPS Local URL   : ${activeHttps.httpsLocalUrl}`);
+        console.log(`   HTTPS LAN URL     : ${activeHttps.httpsLanUrl} (Self-Signed SAN Cert)`);
       }
       console.log(`   WebSocket Sync    : ${ctx.ports.wsSyncUrl}`);
       console.log(`   TabbyAPI Endpoint : ${ctx.ports.tabbyBaseUrl} (Q4 KV, N-gram x4)`);

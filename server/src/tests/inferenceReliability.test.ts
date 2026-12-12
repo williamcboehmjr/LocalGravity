@@ -882,7 +882,46 @@ async function runInferenceReliabilityTests() {
       assert.equal(offloadCount, 1);
     }
 
-    console.log('✅ Inference Reliability Unit Tests PASSED (T1-T14, T25-T28)');
+    // T29: Gaming Mode (GPU Lock) blocks wakeGpu(), sidecar.ensureRunning(), and local inference
+    {
+      const sidecar = new LlamaMoESidecar({ port: 8080 });
+      (sidecar as any).isHealthy = async () => false;
+      (sidecar as any).offloadFromGpu = async () => {};
+      const googleCfg = new GoogleAiEngine(tmpDir);
+      googleCfg.updateConfig({ provider: 'strata' });
+      const tabby = new TabbyEngine({
+        repoRoot: tmpDir,
+        tabbyPort: 8080,
+        sidecar,
+        googleEngine: googleCfg,
+        maxRetries: 0,
+      });
+
+      await tabby.setGpuLocked(true);
+      assert.equal(tabby.isGpuLocked(), true);
+      assert.equal(sidecar.isGpuLocked(), true);
+      assert.equal(tabby.getIdleStatus().gpuLocked, true);
+      assert.equal(await sidecar.ensureRunning('qwen4-35b-a3b'), false);
+      assert.equal(await tabby.wakeGpu(), false);
+
+      await assert.rejects(
+        () =>
+          tabby.streamChatCompletion({
+            tier: 'high',
+            thinkingBudget: 'off',
+            messages: [{ role: 'user', content: 'hi' }],
+            onThoughtDelta: () => {},
+            onTokenDelta: () => {},
+          }),
+        (err: any) => err?.code === 'ENGINE_UNAVAILABLE' && /Gaming Mode/i.test(String(err?.message))
+      );
+
+      await tabby.setGpuLocked(false);
+      assert.equal(tabby.isGpuLocked(), false);
+      assert.equal(sidecar.isGpuLocked(), false);
+    }
+
+    console.log('✅ Inference Reliability Unit Tests PASSED (T1-T14, T25-T29)');
   } finally {
     globalThis.fetch = originalFetch;
     fs.rmSync(tmpDir, { recursive: true, force: true });

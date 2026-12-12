@@ -5,12 +5,13 @@ export const BUILTIN_TOOLS_SCHEMA = [
     function: {
       name: 'run_terminal',
       description:
-        'Execute any shell or system command in the interactive terminal (powershell.exe on Windows, /bin/zsh on macOS) with full workstation permissions and stream live stdout/stderr.',
+        'Execute any shell or system command in the interactive terminal (runs directly inside PowerShell via -EncodedCommand on Windows, /bin/zsh on macOS) with full workstation permissions and stream live stdout/stderr. Do NOT wrap commands in `powershell.exe -Command "..."` on Windows.',
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Shell command to execute' },
+          command: { type: 'string', description: 'Shell command to execute directly in PowerShell (Windows) or zsh (macOS)' },
           cwd: { type: 'string', description: 'Optional working directory anywhere on the system' },
+          timeout_ms: { type: 'number', description: 'Optional timeout in milliseconds (default 60000, auto-bumped to 240000 for builds, max 600000).' },
         },
         required: ['command'],
       },

@@ -21,6 +21,17 @@ const env = {
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '',
 };
 
+console.log('Building LocalGravityTray.exe and staging into Tauri resources...');
+try {
+  execSync('node scripts/build_tray.mjs', {
+    cwd: rootDir,
+    stdio: 'inherit',
+  });
+} catch (err) {
+  console.error('Tray build failed:', err.message);
+  process.exit(1);
+}
+
 console.log('Loaded signing key. Starting Tauri release build with updater artifacts...');
 
 try {

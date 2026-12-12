@@ -5,16 +5,31 @@ import { LlamaMoESidecar } from '../../tabby/llamaSidecar.js';
 import { getPathsConfig } from '../../core/pathsConfig.js';
 import { truncateSafeOutput, type BuiltinToolHandler } from './types.js';
 
+const LONG_BUILD_CMD_RE =
+  /\b(unity\.exe|unity\s+projects|UnrealEditor-Cmd|RunUAT|Godot_v4|cargo\s+build|gradle|gradlew|msbuild|dotnet\s+build|npm\s+run\s+build|unrealbuildtool|cmake)\b/i;
+
+export function resolveTerminalTimeoutMs(command: string, explicitTimeoutMs?: unknown): number {
+  const parsed = Number(explicitTimeoutMs);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return Math.max(5000, Math.min(600000, Math.round(parsed)));
+  }
+  if (LONG_BUILD_CMD_RE.test(command)) {
+    return 240000;
+  }
+  return 60000;
+}
+
 const handleRunTerminal: BuiltinToolHandler = async (args, ctx, exec) => {
   const cmd = String(args.command || (process.platform === 'win32' ? 'Get-Location' : 'pwd'));
   let cwd = args.cwd ? exec.resolveSafePath(ctx.workspaceRoot, args.cwd) : ctx.workspaceRoot;
   if (!fs.existsSync(cwd)) {
     cwd = ctx.workspaceRoot;
   }
+  const timeoutMs = resolveTerminalTimeoutMs(cmd, args.timeout_ms ?? args.timeoutMs);
   const res = await exec.terminal.executeCommand(
     cmd,
     cwd,
-    30000,
+    timeoutMs,
     (chunk, stream) => {
       if (stream === 'stdout') ctx.onStdoutChunk?.(chunk);
       else ctx.onStderrChunk?.(chunk);
@@ -120,12 +135,37 @@ const handleInspectModels: BuiltinToolHandler = async (args) => {
     const redPng =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     try {
+      let activeModelId = '';
+      try {
+        const mRes = await fetch(`${strataUrl}/v1/models`, { signal: AbortSignal.timeout(2500) });
+        if (mRes.ok) {
+          const mJson: any = await mRes.json();
+          if (Array.isArray(mJson?.data) && mJson.data[0]?.id) {
+            activeModelId = String(mJson.data[0].id);
+          }
+        }
+      } catch {}
+      if (!activeModelId) {
+        const sidecar = LlamaMoESidecar.getInstance();
+        const activeProfile = sidecar.getActiveProfile();
+        const { configPath } = sidecar.resolveProfileConfig(activeProfile);
+        if (fs.existsSync(configPath)) {
+          try {
+            const cfg = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+            if (cfg?.model_id || cfg?.served_model_name || cfg?.alias) {
+              activeModelId = String(cfg.model_id || cfg.served_model_name || cfg.alias);
+            }
+          } catch {}
+        }
+        if (!activeModelId) activeModelId = activeProfile;
+      }
+
       const startT = performance.now();
       const resp = await fetch(`${strataUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'qwen3.8-flash-next-iq3_s',
+          model: activeModelId,
           messages: [
             {
               role: 'user',
@@ -157,7 +197,7 @@ const handleInspectModels: BuiltinToolHandler = async (args) => {
             status: 'vision_verified_functional',
             latency_ms: durMs,
             engine: `Strata (${strataUrl})`,
-            model: data.model || 'qwen3.8-flash-next-iq3_s',
+            model: data.model || activeModelId,
             test_response: answer.trim(),
             timings: data.timings,
           },

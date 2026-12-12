@@ -34,6 +34,8 @@ import {
   MicOff,
   AudioLines,
   Loader2,
+  Film,
+  Wand2,
 } from 'lucide-react';
 import {
   useSessionStore,
@@ -87,18 +89,13 @@ const BUDGET_LABELS: Record<ThinkingBudget, string> = {
   xhigh: 'X-High',
 };
 
-function shortComfyWorkflowLabel(wf: string): string {
-  const lower = (wf || '').toLowerCase();
-  if (lower.includes('moss')) return 'MOSS Image';
-  if (lower.includes('z-image') && lower.includes('turbo')) return 'Z-Image Turbo';
-  if (lower.includes('z-image')) return 'Z-Image';
-  if (lower.includes('krea')) return 'Krea 2 Spice';
-  if (lower.includes('minimax h3.json') || lower === 'h3 video') return 'MiniMax H3 Video';
-  if (lower.includes('h3')) return 'MiniMax H3 Image';
-  if (lower.includes('qwen')) return 'Qwen Image Edit';
-  if (lower === 'gemini_image') return 'Nano Banana 3';
-  if (lower === 'gemini_video') return 'Omni 1.2 Video';
-  return (wf || 'ComfyUI').replace(/\.json$/i, '');
+function isSmallInstalledOllama(m: { name: string; sizeGb: number; installed: boolean }): boolean {
+  if (!m.installed) return false;
+  const lower = m.name.toLowerCase();
+  if (/embed|bge|nomic|rerank/i.test(lower)) return false;
+  if (m.sizeGb > 12) return false;
+  if (/(^|[:\-_])(27b|30b|32b|34b|35b|70b|72b|110b|405b)\b/i.test(lower)) return false;
+  return true;
 }
 
 const GOOGLE_THINKING_LEVELS: Record<string, GoogleThinkingLevel[]> = {
@@ -242,6 +239,69 @@ export const ANTIGRAVITY_SLASH_COMMANDS: SlashCommandItem[] = [
     icon: <Palette className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />,
   },
   {
+    command: '/image',
+    title: 'Generate Image',
+    description: 'Create an image using MOSS locally or Nano Banana 3 on Google',
+    badge: 'Image',
+    icon: <ImageIcon className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />,
+  },
+  {
+    command: '/edit',
+    title: 'Edit Last Image In-Place',
+    description: 'Modify objects/details or split layers on the current image (Nano Banana 3 / Qwen Edit)',
+    badge: 'Edit',
+    icon: <Wand2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />,
+  },
+  {
+    command: '/video',
+    title: 'Generate Video',
+    description: 'Create video via Gemini Omni 1.2 Flash or MiniMax H3 Video',
+    badge: 'Video',
+    icon: <Film className="w-3.5 h-3.5 text-cyan-400 shrink-0" />,
+  },
+  {
+    command: '/banana',
+    title: 'Nano Banana 3 (Cloud Image/Layers)',
+    description: 'Generate, edit, remove background, split RGBA layers, or vectorize to SVG',
+    badge: 'Cloud',
+    icon: <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />,
+  },
+  {
+    command: '/omni',
+    title: 'Gemini Omni 1.2 Flash (Cloud Video)',
+    description: 'Generate or animate 1080p video + audio from text or reference images',
+    badge: 'Cloud',
+    icon: <Film className="w-3.5 h-3.5 text-sky-400 shrink-0" />,
+  },
+  {
+    command: '/moss',
+    title: 'ComfyUI MOSS Image (Local)',
+    description: 'Generate with local 25-step MOSS Image workflow',
+    badge: 'Local',
+    icon: <Palette className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />,
+  },
+  {
+    command: '/zimage',
+    title: 'ComfyUI Z-Image Turbo (Draft)',
+    description: 'Ultra-fast 9-step local draft image generation',
+    badge: 'Local',
+    icon: <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />,
+  },
+  {
+    command: '/krea',
+    title: 'ComfyUI Krea 2 Spice Turbo',
+    description: 'High-detail 8-step local ComfyUI image generation',
+    badge: 'Local',
+    icon: <Palette className="w-3.5 h-3.5 text-pink-400 shrink-0" />,
+  },
+  {
+    command: '/h3',
+    title: 'ComfyUI MiniMax H3 (Image/Video)',
+    description: 'Heavy local MiniMax H3 workflow (auto-manages VRAM)',
+    badge: 'Local',
+    icon: <Palette className="w-3.5 h-3.5 text-indigo-400 shrink-0" />,
+  },
+  {
     command: '/export',
     title: 'Export Session Bundle',
     description: 'Download full conversation, tool logs, and artifacts as JSON or Markdown',
@@ -282,7 +342,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     apiBaseUrl,
     comfyConfig,
     comfyCapabilities,
-    comfyWorkflows,
     comfyApiUnsupported,
     comfySwitchingStatus,
     updateComfyConfigRemote,
@@ -299,6 +358,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     lastPromptEvalTokPerSec,
     lastPromptTokens,
     lastCompletionTokens,
+    lastCacheTokens,
     lastLatencyMs,
     kvBudgetTokens,
     activeProfile,
@@ -734,46 +794,14 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     } catch {}
   };
 
-  const handleSelectComfyWorkflow = (workflowFile: string) => {
+  const handleSelectOllamaModel = (modelName: string) => {
     setShowModelMenu(false);
-    const isCloudMedia = workflowFile === 'gemini_image' || workflowFile === 'gemini_video';
-    const patch: Partial<typeof comfyConfig> = {
+    void updateComfyConfigRemote({
       studioMode: true,
-      defaultWorkflow: workflowFile,
-    };
-    if (!isCloudMedia && comfyConfig.companionBrain === 'strata') {
-      patch.companionBrain = 'ollama_vision';
-      patch.ollamaModel = activeComfyOllamaModel;
-    }
-    void updateComfyConfigRemote(patch);
+      companionBrain: 'ollama_vision',
+      ollamaModel: modelName,
+    });
   };
-
-  const unifiedComfyWorkflowOptions = (() => {
-    const presets = comfyCapabilities?.presets || [];
-    if (presets.length > 0) {
-      return presets.map((p) => ({
-        file: p.workflow,
-        label: p.label,
-        hint: [p.stepsHint, p.speedHint, p.vramHint].filter(Boolean).join(' • ') || 'ComfyUI workflow',
-      }));
-    }
-    if (comfyWorkflows.length > 0) {
-      return comfyWorkflows.map((f) => ({
-        file: f,
-        label: shortComfyWorkflowLabel(f),
-        hint: 'ComfyUI Image / Video Workflow',
-      }));
-    }
-    return [
-      { file: 'Moss Image.json', label: 'MOSS Image (Default)', hint: '25 steps • Co-resident w/ qwen3.5:4b' },
-      { file: 'z-image.json', label: 'Z-Image Turbo (Draft Speed)', hint: '9 steps • Co-resident rapid drafts' },
-      { file: 'Qwen 2.1 Image Edit.json', label: 'Qwen 2.1 Image Edit', hint: '25 steps • Direct Photo Edit' },
-      { file: 'Famegrid Krea 2 Spice V2 - Simplified.json', label: 'Krea 2 Spice Turbo', hint: '8 steps • Auto-frees VRAM' },
-      { file: 'H3 Image Easy Workflow.json', label: 'MiniMax H3 Image', hint: 'Heavy quality workflow' },
-      { file: 'gemini_image', label: 'Nano Banana 3 (Gemini Image)', hint: 'Cloud • Image Gen, Edit & Search' },
-      { file: 'gemini_video', label: 'Gemini Omni 1.2 Flash (Video)', hint: 'Cloud • Text/Image to Video' },
-    ];
-  })();
 
   const isComfyOllamaMode =
     comfyConfig.studioMode &&
@@ -781,6 +809,29 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       comfyCapabilities?.resolvedEffectiveBrain === 'ollama_vision');
   const activeComfyOllamaModel =
     comfyConfig.ollamaModel || comfyCapabilities?.resolvedOllamaModel || 'qwen3.5:4b';
+
+  const smallOllamaModels = (() => {
+    const installed = (comfyCapabilities?.ollamaModels || []).filter(isSmallInstalledOllama);
+    const sorted = [...installed].sort((a, b) => {
+      const score = (m: typeof a) =>
+        (m.isVision ? 4 : 0) + (m.recommended ? 2 : 0) + (m.supportsTools ? 1 : 0);
+      const diff = score(b) - score(a);
+      return diff !== 0 ? diff : a.sizeGb - b.sizeGb;
+    });
+    if (sorted.length > 0) return sorted.slice(0, 4);
+    return activeComfyOllamaModel
+      ? [
+          {
+            name: activeComfyOllamaModel,
+            sizeGb: 0,
+            isVision: true,
+            supportsTools: true,
+            installed: true,
+            hint: 'Co-resident Ollama model',
+          },
+        ]
+      : [];
+  })();
 
   const mentionCandidates = [
     { type: 'skill' as const, label: 'git-diff' },
@@ -1115,9 +1166,9 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       />
 
       {/* Bottom Toolbar inside Composer (LocalGravity layout) */}
-      <div className="flex items-center justify-between pt-1 gap-2 select-none">
+      <div className="flex items-center justify-between pt-1 gap-1 sm:gap-2 select-none">
         {/* Left side: + button, / Slash button, Model Dropdown, Thinking Budget Dropdown */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
           <input
             ref={fileInputRef}
             type="file"
@@ -1200,7 +1251,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           </button>
 
           {/* Model Tier Pill (Strata, Google AI Studio, or Direct ComfyUI Ollama Vision) */}
-          <div className="relative flex items-center gap-1.5">
+          <div className="relative flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -1208,7 +1259,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 setShowBudgetMenu(false);
               }}
               title={comfySwitchingStatus || undefined}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border transition-all ${
+              className={`flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full px-2 sm:px-3 py-1 rounded-full text-xs font-medium border transition-all ${
                 comfyConfig.studioMode
                   ? 'text-violet-100 bg-violet-950/60 border-violet-500/50 hover:bg-violet-900/70'
                   : 'text-[#E8EAED] bg-[#222327] border-[#34363B] hover:bg-[#2A2B30] hover:border-[#42444A]'
@@ -1219,16 +1270,16 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               ) : (
                 comfyConfig.studioMode && <Palette className="w-3 h-3 text-fuchsia-300 shrink-0" />
               )}
-              <span className="truncate max-w-[130px] sm:max-w-[200px]">
+              <span className="truncate max-w-[96px] sm:max-w-[200px]">
                 {comfySwitchingStatus
                   ? comfySwitchingStatus
                   : comfyConfig.studioMode
-                    ? shortComfyWorkflowLabel(comfyConfig.defaultWorkflow)
+                    ? activeComfyOllamaModel
                     : brainProvider === 'google_ai_studio'
                       ? getGoogleModelOption(selectedGoogleModel).name
                       : TIER_LABELS[selectedTier].name}
               </span>
-              <ChevronDown className="w-3 h-3 text-[#9AA0A6]" />
+              <ChevronDown className="w-3 h-3 text-[#9AA0A6] shrink-0" />
             </button>
 
             {comfyApiUnsupported && (
@@ -1295,31 +1346,37 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 )}
 
                 <div className="my-1 border-t border-[#2E2E32]" />
-                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-fuchsia-300/90 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1">
-                    <Palette className="w-3 h-3 text-fuchsia-400" />
-                    <span>Creative Studio (Image & Video)</span>
-                  </span>
-                  <span className="font-mono text-[9px] text-[#7E828A]">{activeComfyOllamaModel}</span>
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300/90 flex items-center justify-between">
+                  <span>Ollama (Small & Fast)</span>
+                  <span className="font-mono text-[9px] text-[#7E828A]">Co-Resident</span>
                 </div>
-                {unifiedComfyWorkflowOptions.map((wf) => {
-                  const isActive = comfyConfig.studioMode && comfyConfig.defaultWorkflow === wf.file;
+                {smallOllamaModels.map((om) => {
+                  const isActive = comfyConfig.studioMode && activeComfyOllamaModel === om.name;
+                  const meta = [
+                    om.sizeGb > 0 ? `${om.sizeGb.toFixed(1)} GB` : null,
+                    om.isVision ? 'Vision' : null,
+                    om.supportsTools ? 'Tools' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' • ');
                   return (
                     <button
-                      key={wf.file}
+                      key={om.name}
                       type="button"
-                      onClick={() => handleSelectComfyWorkflow(wf.file)}
+                      onClick={() => handleSelectOllamaModel(om.name)}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
                         isActive
-                          ? 'bg-fuchsia-950/60 text-fuchsia-100 border border-fuchsia-500/30'
+                          ? 'bg-violet-950/60 text-violet-100 border border-violet-500/30'
                           : 'text-[#9A9A9E] hover:bg-[#242428] hover:text-[#E3E3E3]'
                       }`}
                     >
                       <div className="min-w-0 pr-2">
-                        <div className="font-medium truncate">{wf.label}</div>
-                        <div className="text-[10px] text-fuchsia-300/80 font-mono truncate">{wf.hint}</div>
+                        <div className="font-medium truncate">{om.name}</div>
+                        <div className="text-[10px] text-violet-300/80 font-mono truncate">
+                          {meta || om.hint || 'Lightweight Local Model'}
+                        </div>
                       </div>
-                      {isActive && <Check className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />}
+                      {isActive && <Check className="w-3.5 h-3.5 text-violet-400 shrink-0" />}
                     </button>
                   );
                 })}
@@ -1347,7 +1404,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     setShowBudgetMenu(!showBudgetMenu);
                     setShowModelMenu(false);
                   }}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[#9AA0A6] hover:text-[#E3E3E3] hover:bg-[#28282C] transition-colors"
+                  className="flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-1 rounded-md text-xs text-[#9AA0A6] hover:text-[#E3E3E3] hover:bg-[#28282C] transition-colors whitespace-nowrap"
                   title={isGoogle ? 'Thinking Level' : 'Qwen4 Thinking Effort'}
                 >
                   <span>{buttonLabel}</span>
@@ -1405,7 +1462,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         </div>
 
         {/* Right side: Telemetry Pill, Turbo / Policy Toggle, Voice Mic, Image Upload, Send / Stop Button */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {/* Live Inference Telemetry Pill */}
           {(() => {
             const genRate = lastGenTokPerSec || tokensPerSec || 0;
@@ -1456,6 +1513,16 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                       <span>Last Prompt / KV Cap</span>
                       <span className="font-mono text-[#E8EAED]">
                         {promptToks.toLocaleString()} / {kvBudget.toLocaleString()} ({kvPct}%)
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[#9AA0A6]">
+                      <span>KV Prefix Cache</span>
+                      <span className="font-mono text-emerald-300">
+                        {lastCacheTokens && promptToks > 0
+                          ? `${lastCacheTokens.toLocaleString()} tok (${Math.min(100, Math.round((lastCacheTokens / promptToks) * 100))}%)`
+                          : lastCacheTokens
+                            ? `${lastCacheTokens.toLocaleString()} tok`
+                            : '—'}
                       </span>
                     </div>
                     <div className="flex justify-between text-[#9AA0A6]">

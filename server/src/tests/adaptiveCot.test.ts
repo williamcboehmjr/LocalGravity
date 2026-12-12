@@ -43,6 +43,31 @@ function runAdaptiveCotTests() {
   assert.equal(deepStep3.reasoningEffort, 'low');
   assert.equal(deepStep3.reasoningBudgetTokens, 1024);
 
+  // 3b. Budgets 'high' and 'xhigh' apply adaptive anti-overthink decay on Step 2 and Step 3+
+  const highStep1 = computeAdaptiveThinkingConfig('high', 1);
+  assert.equal(highStep1.reasoningEffort, 'high');
+  assert.equal(highStep1.reasoningBudgetTokens, 2560);
+
+  const highStep2 = computeAdaptiveThinkingConfig('high', 2);
+  assert.equal(highStep2.reasoningEffort, 'medium');
+  assert.equal(highStep2.reasoningBudgetTokens, 1280);
+
+  const highStep3 = computeAdaptiveThinkingConfig('high', 3);
+  assert.equal(highStep3.reasoningEffort, 'medium');
+  assert.equal(highStep3.reasoningBudgetTokens, 1024);
+
+  const xhighStep1 = computeAdaptiveThinkingConfig('xhigh', 1);
+  assert.equal(xhighStep1.reasoningEffort, 'xhigh');
+  assert.equal(xhighStep1.reasoningBudgetTokens, 4096);
+
+  const xhighStep2 = computeAdaptiveThinkingConfig('xhigh', 2);
+  assert.equal(xhighStep2.reasoningEffort, 'high');
+  assert.equal(xhighStep2.reasoningBudgetTokens, 2048);
+
+  const xhighStep4 = computeAdaptiveThinkingConfig('xhigh', 4);
+  assert.equal(xhighStep4.reasoningEffort, 'medium');
+  assert.equal(xhighStep4.reasoningBudgetTokens, 1280);
+
   // 4. Strata Orchestrator helper tier detection
   assert.equal(isStrataOrchestratorTier('high'), false);
   assert.equal(isStrataOrchestratorTier('medium'), true);

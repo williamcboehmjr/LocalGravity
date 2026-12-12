@@ -51,6 +51,8 @@ const ENGINE_SYSTEM_RELEASE_TOOLS = new Set([
 
   export interface SelectScopedToolsOptions {
   prompt: string;
+  /** Optional recent conversation + project context (thread title, project name/path, last few messages) so domain MCPs like Unity/Unreal/Godot stay unlocked across follow-up turns. */
+  recentContext?: string;
   slashCommand?: string | null;
   forceLean?: boolean;
   forceComfyStudio?: boolean;
@@ -143,7 +145,12 @@ export function selectScopedTools(opts: SelectScopedToolsOptions): any[] {
 
   const wantComfyMedia =
     slashCommand === '/vision' ||
-    /\b(comfy|comfyui|moss|h3|krea|image|video|picture|photo|draw|render|workflow|flux|sdxl|lora|checkpoint|gguf|huggingface|hf|gemini_image|gemini_video)\b/i.test(
+    slashCommand === '/image' ||
+    slashCommand === '/edit' ||
+    slashCommand === '/video' ||
+    slashCommand === '/banana' ||
+    slashCommand === '/omni' ||
+    /\b(comfy|comfyui|moss|h3|krea|zimage|banana|omni|image|video|picture|photo|draw|render|edit|workflow|flux|sdxl|lora|checkpoint|gguf|huggingface|hf|gemini_image|gemini_video)\b/i.test(
       prompt
     );
   if (wantComfyMedia) {
@@ -249,9 +256,10 @@ export function selectScopedTools(opts: SelectScopedToolsOptions): any[] {
   const wantSqliteMcp = /\b(sqlite|sql|database|db|table|query)\b/i.test(prompt);
   const wantWebFetchMcp = wantVisionDocBrowser || /\b(fetch|web|search|docs|documentation|context7|parallel)\b/i.test(prompt);
   const wantTimeMcp = /\b(time|timezone|clock|date)\b/i.test(prompt);
-  const wantUnrealMcp = /\b(unreal|ue5|ue\s*5\.?\d*|blueprint|uproject|niagara|lumen|nanite|sequencer)\b/i.test(prompt);
-  const wantUnityMcp = /\b(unity|unity3d|gameobject|prefab|monobehaviour|urp|hdrp|scene|csharp|c#)\b/i.test(prompt);
-  const wantGodotMcp = /\b(godot|gdscript|\.tscn|\.tres|node2d|node3d|characterbody)\b/i.test(prompt);
+  const engineContext = `${prompt}\n${String(opts.recentContext || '')}`;
+  const wantUnrealMcp = /\b(unreal|ue5|ue\s*5\.?\d*|unreal-mcp|unrealeditor|runuat|blueprint|uproject|niagara|lumen|nanite|sequencer)\b|\.uproject\b|Content[\\/]/i.test(engineContext);
+  const wantUnityMcp = /\b(unity|unity3d|unity-mcp|gameobject|prefab|monobehaviour|urp|hdrp|scene|csharp|c#)\b|\.cs\b|Assets[\\/]|ProjectSettings[\\/]/i.test(engineContext);
+  const wantGodotMcp = /\b(godot|godot-mcp|godot_v4|gdscript|\.tscn|\.tres|node2d|node3d|characterbody)\b|project\.godot|\.gd\b|res:\/\//i.test(engineContext);
 
   const filteredMcp = opts.mcpTools.filter((t) => {
     const name = getToolName(t);

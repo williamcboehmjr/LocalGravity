@@ -150,7 +150,16 @@ globalThis.lg = {
     return results;
   },
   sh: (cmd) => {
-    return execSync(String(cmd), {
+    const raw = String(cmd);
+    if (process.platform === 'win32') {
+      const b64 = Buffer.from(raw, 'utf16le').toString('base64');
+      return execSync(\`powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand \${b64}\`, {
+        cwd: __workspaceRoot,
+        encoding: 'utf-8',
+        windowsHide: true,
+      });
+    }
+    return execSync(raw, {
       cwd: __workspaceRoot,
       encoding: 'utf-8',
       windowsHide: true,

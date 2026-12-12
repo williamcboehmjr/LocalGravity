@@ -218,28 +218,76 @@ export function computeAdaptiveThinkingConfig(
   }
 
   if (thinkingBudget === 'high') {
+    if (step === 1) {
+      return {
+        budget: 'high',
+        stepIndex: 1,
+        enableThinking: true,
+        reasoningEffort: 'high',
+        reasoningBudgetTokens: 2560,
+        maxThinkingTokens: 2560,
+        prefillClosedThink: false,
+        modeLabel: 'High Thinking (2560 tok budget • Step 1)',
+      };
+    }
+    if (step === 2) {
+      return {
+        budget: 'high',
+        stepIndex: 2,
+        enableThinking: true,
+        reasoningEffort: 'medium',
+        reasoningBudgetTokens: 1280,
+        maxThinkingTokens: 1280,
+        prefillClosedThink: false,
+        modeLabel: 'High Tool Loop (1280 tok cap • Step 2)',
+      };
+    }
     return {
       budget: 'high',
       stepIndex: step,
       enableThinking: true,
-      reasoningEffort: 'high',
-      reasoningBudgetTokens: 2560,
-      maxThinkingTokens: 2560,
+      reasoningEffort: 'medium',
+      reasoningBudgetTokens: 1024,
+      maxThinkingTokens: 1024,
       prefillClosedThink: false,
-      modeLabel: `High Thinking (2560 tok budget • Step ${step})`,
+      modeLabel: `High Tool Loop (1024 tok cap • Step ${step})`,
     };
   }
 
   if (thinkingBudget === 'xhigh') {
+    if (step === 1) {
+      return {
+        budget: 'xhigh',
+        stepIndex: 1,
+        enableThinking: true,
+        reasoningEffort: 'xhigh',
+        reasoningBudgetTokens: 4096,
+        maxThinkingTokens: 4096,
+        prefillClosedThink: false,
+        modeLabel: 'Max Thinking (4096 tok budget • Step 1)',
+      };
+    }
+    if (step === 2) {
+      return {
+        budget: 'xhigh',
+        stepIndex: 2,
+        enableThinking: true,
+        reasoningEffort: 'high',
+        reasoningBudgetTokens: 2048,
+        maxThinkingTokens: 2048,
+        prefillClosedThink: false,
+        modeLabel: 'X-High Tool Loop (2048 tok cap • Step 2)',
+      };
+    }
     return {
       budget: 'xhigh',
       stepIndex: step,
       enableThinking: true,
-      reasoningEffort: 'xhigh',
-      reasoningBudgetTokens: 4096,
-      maxThinkingTokens: 4096,
+      reasoningEffort: 'medium',
+      reasoningBudgetTokens: 1280,
+      maxThinkingTokens: 1280,
       prefillClosedThink: false,
-      modeLabel: `Max Thinking (4096 tok budget • Step ${step})`,
+      modeLabel: `X-High Tool Loop (1280 tok cap • Step ${step})`,
     };
   }
 

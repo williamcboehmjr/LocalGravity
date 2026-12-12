@@ -35,6 +35,26 @@ export function resolveDefaultShell(): { bin: string; isPwsh: boolean } {
   return { bin: 'powershell.exe', isPwsh: false };
 }
 
+/**
+ * Unwraps redundant `powershell.exe -NoProfile -Command "..."` wrappers on Windows so inner PowerShell
+ * expressions (including `$_`, `$env:...`, and quotes) are executed intact via `-EncodedCommand`.
+ */
+export function unwrapWindowsPowerShellCommand(command: string): string {
+  const trimmed = String(command || '').trim();
+  const m = /^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*-(?:Command|c)\s+([\s\S]+)$/i.exec(trimmed);
+  if (!m) return command;
+  const inner = m[1].trim();
+  if (inner.length >= 2) {
+    const first = inner[0];
+    const last = inner[inner.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      const unwrapped = inner.slice(1, -1);
+      return first === '"' ? unwrapped.replace(/\\"/g, '"') : unwrapped.replace(/''/g, "'");
+    }
+  }
+  return inner;
+}
+
 export class SharedTerminalManager {
   private shellProc: ChildProcessWithoutNullStreams | null = null;
   private cwd: string;
@@ -152,18 +172,19 @@ export class SharedTerminalManager {
     const shellBin = resolved.bin;
 
     let shellArgs: string[];
+    const effectiveCommand = isWin ? unwrapWindowsPowerShellCommand(command) : command;
     if (isWin) {
       // CRITICAL FIX: Use -EncodedCommand (Base64 UTF-16LE) on Windows (pwsh & powershell).
       // Passing raw strings via `-Command` causes PowerShell to prematurely expand `$vars` as empty strings
       // (e.g. `$t0 = Get-Date` became `= Get-Date`). `-EncodedCommand` preserves all variables and quotes byte-for-byte!
-      const b64 = Buffer.from(command, 'utf16le').toString('base64');
+      const b64 = Buffer.from(effectiveCommand, 'utf16le').toString('base64');
       shellArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', b64];
     } else {
-      shellArgs = ['-c', command];
+      shellArgs = ['-c', effectiveCommand];
     }
 
     // Echo command banner into shared interactive terminal
-    const echoBanner = `\r\n\x1b[38;2;138;180;248m❯ [Agent] ${command}\x1b[0m\r\n`;
+    const echoBanner = `\r\n\x1b[38;2;138;180;248m❯ [Agent] ${effectiveCommand}\x1b[0m\r\n`;
     this.pushHistory(echoBanner);
     for (const listener of this.listeners) {
       listener(echoBanner, 'stdout');
@@ -211,11 +232,17 @@ export class SharedTerminalManager {
         if (!finished) {
           finished = true;
           try {
-            child.kill();
+            if (isWin && child.pid) {
+              spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], { windowsHide: true });
+            } else {
+              child.kill('SIGTERM');
+            }
           } catch {}
           resolve({
             stdout,
-            stderr: stderr + `\n[Command timed out after ${timeoutMs}ms]`,
+            stderr:
+              stderr +
+              `\n[Command timed out after ${timeoutMs}ms. For long builds/batchmode runs, pass timeout_ms (up to 600000) to run_terminal or inspect background process status instead of repeating the same call.]`,
             exitCode: 124,
             durationMs: Math.round(performance.now() - startMs),
           });

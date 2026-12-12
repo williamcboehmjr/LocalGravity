@@ -18,6 +18,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private var webViewRef: WebView? = null
+
+  private fun startBridgeKeepAliveService() {
+    try {
+      val svcIntent = Intent(this, BridgeKeepAliveService::class.java)
+      ContextCompat.startForegroundService(this, svcIntent)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun applySafeAreaInsets(target: View) {
     target.setBackgroundColor(Color.parseColor("#101012"))
     ViewCompat.setOnApplyWindowInsetsListener(target) { view, windowInsets ->
@@ -50,12 +60,15 @@ class MainActivity : TauriActivity() {
 
     val permsToRequest = mutableListOf("android.permission.ACCESS_LOCAL_NETWORK")
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      permsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
       permsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
       permsToRequest.add(Manifest.permission.READ_MEDIA_VIDEO)
       permsToRequest.add(Manifest.permission.READ_MEDIA_AUDIO)
     } else {
       permsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
+
+    startBridgeKeepAliveService()
 
     val missingPerms = permsToRequest.filter {
       ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -82,7 +95,24 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    webViewRef = webView
     val rootView: View = findViewById(android.R.id.content)
     applySafeAreaInsets(rootView)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    startBridgeKeepAliveService()
+    webViewRef?.let { wv ->
+      try {
+        wv.onResume()
+        wv.resumeTimers()
+        wv.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('localgravity:app-resume'));",
+          null
+        )
+      } catch (_: Exception) {
+      }
+    }
   }
 }

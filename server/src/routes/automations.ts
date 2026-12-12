@@ -27,9 +27,9 @@ export function createAutomationStore(repoRoot: string) {
         id: 'auto-strata-health',
         name: 'Strata & Vision Health Check',
         cron: '0 */6 * * *',
-        prompt: '/vision Inspect Strata Qwen 3.8 Flash-Next health and verify vision readiness.',
+        prompt: '/vision Inspect Strata Qwen4-35B-A3B health and verify vision readiness.',
         tier: 'high',
-        enabled: true,
+        enabled: false,
         lastRunAt: null,
       },
       {

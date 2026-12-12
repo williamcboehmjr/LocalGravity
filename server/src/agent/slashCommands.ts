@@ -7,11 +7,12 @@ export interface SlashCommandParseResult {
   maxToolSteps: number;
   maxAutoContinues: number;
   forceThinkingBudget?: ThinkingBudget;
+  preferredWorkflow?: string;
   subagentRole: string;
 }
 
 const KNOWN_SLASH_COMMANDS =
-  'goal|plan|boost|grill-me|teamwork|restart|browser|learn|schedule|vision|swarm|lean|reload|comfy';
+  'goal|plan|boost|grill-me|teamwork|restart|browser|learn|schedule|vision|swarm|lean|reload|comfy|image|edit|video|banana|omni|moss|zimage|krea|h3';
 
 export function parseAntigravitySlashCommand(rawPrompt: string): SlashCommandParseResult {
   const trimmed = rawPrompt.trim();
@@ -207,6 +208,113 @@ export function parseAntigravitySlashCommand(rawPrompt: string): SlashCommandPar
         maxAutoContinues: 2,
         forceThinkingBudget: 'off',
         subagentRole: 'ComfyUI Studio',
+      };
+    case 'image':
+      return {
+        command: '/image',
+        cleanPrompt: body || 'Generate a high-quality image for the active conversation.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /image (IMAGE GENERATOR) ===\n' +
+          'Immediately generate the requested image: use `nano_banana` (`action: "generate"`) when Google AI Studio is active or cloud Nano Banana 3 is requested, or `comfyui` (`workflow: "Moss Image.json"`) for local generation. Embed the generated markdown image link cleanly.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        subagentRole: 'Image Generator',
+      };
+    case 'edit':
+      return {
+        command: '/edit',
+        cleanPrompt: body || 'Modify the most recent image in-place preserving scene and identity.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /edit (IN-PLACE IMAGE EDITING) ===\n' +
+          'The user wants an IN-PLACE modification to the existing image — preserve composition, identity, and lighting unless changed. Immediately call `nano_banana` (`action: "edit"` / `remove_bg` / `split_layers` / `vector_svg` / `upscale`) or `comfyui` (`workflow: "Qwen 2.1 Image Edit.json"`).',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        subagentRole: 'Image Editor',
+      };
+    case 'video':
+      return {
+        command: '/video',
+        cleanPrompt: body || 'Generate a video clip for the user prompt.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /video (VIDEO GENERATOR) ===\n' +
+          'Immediately generate the requested video using `nano_banana` (`action: "video"`, Gemini Omni 1.2 Flash) or local `comfyui` (`workflow: "H3 Video"`, MiniMax H3 Video) as appropriate.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        subagentRole: 'Video Generator',
+      };
+    case 'banana':
+      return {
+        command: '/banana',
+        cleanPrompt: body || 'Create or edit an image with Google Nano Banana 3.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /banana (NANO BANANA 3 STUDIO) ===\n' +
+          'Immediately call the `nano_banana` tool (`generate`, `edit`, `remove_bg`, `split_layers`, `vector_svg`, or `upscale` — defaulting to in-place `edit` when modifying a prior image).',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        subagentRole: 'Nano Banana 3',
+      };
+    case 'omni':
+      return {
+        command: '/omni',
+        cleanPrompt: body || 'Generate a video clip with Gemini Omni 1.2 Flash.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /omni (GEMINI OMNI 1.2 FLASH VIDEO) ===\n' +
+          'Immediately call `nano_banana` with `action: "video"` (using Gemini Omni 1.2 Flash, optionally referencing an existing image/video).',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        subagentRole: 'Omni 1.2 Video',
+      };
+    case 'moss':
+      return {
+        command: '/moss',
+        cleanPrompt: body || 'Generate an image with ComfyUI MOSS Image.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /moss (COMFYUI MOSS IMAGE) ===\n' +
+          'Immediately call `comfyui` with `workflow: "Moss Image.json"` for the requested prompt and embed the output markdown image link.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        forceThinkingBudget: 'off',
+        preferredWorkflow: 'Moss Image.json',
+        subagentRole: 'MOSS Image',
+      };
+    case 'zimage':
+      return {
+        command: '/zimage',
+        cleanPrompt: body || 'Generate a fast draft image with ComfyUI Z-Image Turbo.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /zimage (COMFYUI Z-IMAGE TURBO) ===\n' +
+          'Immediately call `comfyui` with `workflow: "z-image.json"` (9-step rapid draft) and embed the output markdown image link.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        forceThinkingBudget: 'off',
+        preferredWorkflow: 'z-image.json',
+        subagentRole: 'Z-Image Turbo',
+      };
+    case 'krea':
+      return {
+        command: '/krea',
+        cleanPrompt: body || 'Generate an image with ComfyUI Krea 2 Spice Turbo.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /krea (COMFYUI KREA 2 SPICE) ===\n' +
+          'Immediately call `comfyui` with `workflow: "Famegrid Krea 2 Spice V2 - Simplified.json"` and embed the output markdown image link.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        forceThinkingBudget: 'off',
+        preferredWorkflow: 'Famegrid Krea 2 Spice V2 - Simplified.json',
+        subagentRole: 'Krea 2 Spice',
+      };
+    case 'h3':
+      return {
+        command: '/h3',
+        cleanPrompt: body || 'Generate image or video using ComfyUI MiniMax H3.',
+        modeDirective:
+          '=== SLASH COMMAND ACTIVE: /h3 (COMFYUI MINIMAX H3) ===\n' +
+          'Immediately call `comfyui` with `workflow: "H3 Image Easy Workflow.json"` (or `MiniMax H3 Video` if video/animation is requested) and embed the output link.',
+        maxToolSteps: 8,
+        maxAutoContinues: 1,
+        forceThinkingBudget: 'off',
+        preferredWorkflow: 'H3 Image Easy Workflow.json',
+        subagentRole: 'MiniMax H3',
       };
     default:
       return {

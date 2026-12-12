@@ -149,8 +149,9 @@ async function main() {
   }
   console.log(` Bumped version to ${newVersion} across all manifests.\n`);
 
-  // Step 3: Build Windows MSI + Updater Signature
-  console.log('--- Step 3/6: Building Signed Windows MSI ---');
+  // Step 3: Build Tray + Signed Windows MSI + Updater Signature
+  console.log('--- Step 3/6: Compiling LocalGravityTray.exe & Building Signed Windows MSI ---');
+  execSync('node scripts/build_tray.mjs', { cwd: rootDir, stdio: 'inherit' });
   const privateKey = fs.readFileSync(keyPath, 'utf8').trim();
   const buildEnv = {
     ...process.env,

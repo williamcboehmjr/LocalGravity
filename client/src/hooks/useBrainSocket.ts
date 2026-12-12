@@ -78,6 +78,73 @@ export function useBrainSocket({
   useEffect(() => {
     let ws: WebSocket | null = null;
     let isDisposed = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let pongWatchdog: ReturnType<typeof setTimeout> | null = null;
+    let lastResumeProbeAt = 0;
+
+    const clearWatchdog = () => {
+      if (pongWatchdog) {
+        clearTimeout(pongWatchdog);
+        pongWatchdog = null;
+      }
+    };
+
+    const forceImmediateReconnect = () => {
+      if (isDisposed) return;
+      clearWatchdog();
+      if (ws) {
+        ws.onopen = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.onmessage = null;
+        try {
+          ws.close();
+        } catch {}
+        ws = null;
+      }
+      useSessionStore.getState().setIsConnected(false);
+      setReconnectAttempt(0);
+      setReconnectCountdown(0);
+      handleManualReconnect();
+    };
+
+    const registerEdgeHost = (sock: WebSocket) => {
+      if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+      import('@tauri-apps/api/core')
+        .then(({ invoke }) =>
+          invoke<{ hostname: string; platform: string; home_dir: string }>('get_edge_identity')
+        )
+        .then((identity) => {
+          useSessionStore.getState().setLocalHostName(identity.hostname);
+          if (!isDisposed && sock.readyState === WebSocket.OPEN) {
+            sock.send(
+              JSON.stringify({
+                type: 'EDGE_REGISTER',
+                payload: {
+                  client_id: getOrCreateEdgeClientId(),
+                  hostname: identity.hostname,
+                  platform: identity.platform,
+                  home_dir: identity.home_dir,
+                },
+              })
+            );
+          }
+        })
+        .catch(() => {});
+    };
+
+    const sendHeartbeatPing = (watchdogMs: number) => {
+      if (isDisposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      clearWatchdog();
+      try {
+        ws.send(JSON.stringify({ type: 'PING', ts: Date.now() }));
+        pongWatchdog = setTimeout(() => {
+          forceImmediateReconnect();
+        }, watchdogMs);
+      } catch {
+        forceImmediateReconnect();
+      }
+    };
 
     const effectiveHost = hostUrl;
 
@@ -98,6 +165,7 @@ export function useBrainSocket({
             } catch {}
             return;
           }
+          clearWatchdog();
           useSessionStore.getState().setIsConnected(true);
           setReconnectAttempt(0);
           setReconnectCountdown(0);
@@ -116,34 +184,12 @@ export function useBrainSocket({
             );
           }
 
-          // Register this Tauri desktop host with Central Brain for Remote Host Bridge execution
-          if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
-            import('@tauri-apps/api/core')
-              .then(({ invoke }) =>
-                invoke<{ hostname: string; platform: string; home_dir: string }>('get_edge_identity')
-              )
-              .then((identity) => {
-                useSessionStore.getState().setLocalHostName(identity.hostname);
-                if (!isDisposed && ws && ws.readyState === WebSocket.OPEN) {
-                  ws.send(
-                    JSON.stringify({
-                      type: 'EDGE_REGISTER',
-                      payload: {
-                        client_id: getOrCreateEdgeClientId(),
-                        hostname: identity.hostname,
-                        platform: identity.platform,
-                        home_dir: identity.home_dir,
-                      },
-                    })
-                  );
-                }
-              })
-              .catch(() => {});
-          }
+          if (ws) registerEdgeHost(ws);
         };
 
         ws.onclose = () => {
           if (isDisposed) return;
+          clearWatchdog();
           const store = useSessionStore.getState();
           store.setIsConnected(false);
           setReconnectAttempt((prev) => {
@@ -156,14 +202,17 @@ export function useBrainSocket({
 
         ws.onerror = () => {
           if (isDisposed) return;
+          clearWatchdog();
           useSessionStore.getState().setIsConnected(false);
         };
 
         ws.onmessage = (event) => {
           if (isDisposed) return;
+          clearWatchdog();
           try {
             const data = JSON.parse(event.data);
             const { type, payload } = data;
+            if (type === 'PONG') return;
             const store = useSessionStore.getState();
             const artStore = useArtifactStore.getState();
             const telemetryStore = useTelemetryStore.getState();
@@ -399,6 +448,7 @@ export function useBrainSocket({
                   lastPromptEvalTokPerSec: payload.tabby?.lastPromptEvalTokPerSec,
                   lastPromptTokens: payload.tabby?.lastPromptTokens,
                   lastCompletionTokens: payload.tabby?.lastCompletionTokens,
+                  lastCacheTokens: payload.tabby?.lastCacheTokens,
                   lastLatencyMs: payload.tabby?.lastLatencyMs,
                   kvBudgetTokens: payload.tabby?.kvBudgetTokens,
                   engineType: payload.tabby?.engineType,
@@ -507,6 +557,7 @@ export function useBrainSocket({
                     lastPromptEvalTokPerSec: payload.telemetry.lastPromptEvalTokPerSec,
                     lastPromptTokens: payload.telemetry.lastPromptTokens,
                     lastCompletionTokens: payload.telemetry.lastCompletionTokens,
+                    lastCacheTokens: payload.telemetry.lastCacheTokens,
                     lastLatencyMs: payload.telemetry.lastLatencyMs,
                     kvBudgetTokens: payload.telemetry.kvBudgetTokens,
                     activeProfile: payload.telemetry.activeProfile,
@@ -791,8 +842,57 @@ export function useBrainSocket({
 
     connect();
 
+    // Application-level heartbeat (20s) + fast zombie-socket detection (7s watchdog)
+    heartbeatTimer = setInterval(() => {
+      sendHeartbeatPing(7000);
+    }, 20000);
+
+    // Instant foreground & network resume recovery (replaces waiting for exponential backoff)
+    const verifyOrReconnectOnResume = () => {
+      if (isDisposed) return;
+      const now = Date.now();
+      if (now - lastResumeProbeAt < 400) return;
+      lastResumeProbeAt = now;
+
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        forceImmediateReconnect();
+        return;
+      }
+      if (ws.readyState === WebSocket.OPEN) {
+        registerEdgeHost(ws);
+        sendHeartbeatPing(3500);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        verifyOrReconnectOnResume();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', verifyOrReconnectOnResume);
+      window.addEventListener('pageshow', verifyOrReconnectOnResume);
+      window.addEventListener('focus', verifyOrReconnectOnResume);
+      window.addEventListener('localgravity:app-resume', verifyOrReconnectOnResume);
+    }
+
     return () => {
       isDisposed = true;
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      clearWatchdog();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', verifyOrReconnectOnResume);
+        window.removeEventListener('pageshow', verifyOrReconnectOnResume);
+        window.removeEventListener('focus', verifyOrReconnectOnResume);
+        window.removeEventListener('localgravity:app-resume', verifyOrReconnectOnResume);
+      }
       if (ws) {
         ws.onopen = null;
         ws.onclose = null;
@@ -803,7 +903,7 @@ export function useBrainSocket({
         } catch {}
       }
     };
-  }, [hostUrl, brainHost, brainPort, reconnectKey]);
+  }, [hostUrl, brainHost, brainPort, reconnectKey, handleManualReconnect]);
 
   // Reset turn-protocol tracking when switching backend hosts
   useEffect(() => {
