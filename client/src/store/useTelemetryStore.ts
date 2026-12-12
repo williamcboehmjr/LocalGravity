@@ -130,6 +130,16 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
       throughputMBps: 0,
       lastWarmedAt: null,
     },
+    senior_dev: {
+      tier: 'senior_dev',
+      modelName: 'senior-dev-14b-qwen4',
+      state: 'cold',
+      bytesWarmed: 0,
+      totalBytes: 0,
+      filesCount: 0,
+      throughputMBps: 0,
+      lastWarmedAt: null,
+    },
   },
   mcpServers: [
     {

@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import type { LocalGravityDB, ModelTier, ThinkingBudget } from '../db/database.js';
 import type { TabbyEngine } from '../tabby/tabbyEngine.js';
-import { deduplicateRepeatedSequences, isStrataOrchestratorTier } from '../tabby/tabbyEngine.js';
+import {
+  deduplicateRepeatedSequences,
+  isStrataOrchestratorTier,
+  isSeniorDevOrchestratorTier,
+} from '../tabby/tabbyEngine.js';
+import {
+  SENIOR_DEV_MALE_FINAL_PROSE_PERSONA,
+  SENIOR_DEV_PERSONA_END_MARKER,
+} from '../voice/seniorDevPersonas.js';
 import type { McpClientManager } from '../mcp/mcpManager.js';
 import type { SkillManager } from '../skills/skillManager.js';
 import type { SharedTerminalManager } from '../terminal/terminalManager.js';
@@ -117,6 +125,36 @@ export interface ActiveTurnSnapshot {
   error?: string;
   timestamp: number;
 }
+
+const HANDOFF_TO_QWEN4_TOOL = {
+  type: 'function' as const,
+  function: {
+    name: 'handoff_to_qwen4',
+    description:
+      'Hand off real codebase inspection, file edits, refactoring, builds, or tests to Qwen4 35B-A3B once the design/goal is clear. Do NOT call this while still brainstorming or clarifying a vague idea with the user.',
+    parameters: {
+      type: 'object',
+      properties: {
+        task_brief: {
+          type: 'string',
+          description:
+            'Exact engineering brief for Qwen4 35B-A3B explaining what to inspect, implement, and verify.',
+        },
+        constraints: {
+          type: 'string',
+          description:
+            'Anti-bug guardrails, edge cases, or architectural constraints Qwen4 must follow.',
+        },
+        files_hint: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of likely file paths or directories to inspect first.',
+        },
+      },
+      required: ['task_brief'],
+    },
+  },
+};
 
 export interface PromptTurnDeps {
   db: LocalGravityDB;
@@ -427,6 +465,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         skillsSection: skills.buildSkillsPromptSection?.() || '',
         mcpInstructions: mcp.getServerInstructionsBlock?.() || '',
         brainProvider: brainProviderCfg.provider,
+        tier: params.tier,
         resolvedModelDisplayName,
         isComfyStudio: isComfyStudioTurn,
         comfyDefaultWorkflow: studioCfg.defaultWorkflow,
@@ -441,7 +480,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         savedAttachments,
         slashCommand: slashInfo.command,
         slashCleanPrompt: slashInfo.cleanPrompt,
-        limit: isComfyStudioTurn ? 6 : 14,
+        limit: isComfyStudioTurn ? 6 : params.tier === 'senior_dev' ? 10 : 14,
       });
 
       const volatileContext = buildVolatileTurnContext({
@@ -516,6 +555,14 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           },
         });
       }
+
+      const isSeniorDevOrchestrator =
+        !isComfyStudioTurn &&
+        brainProviderCfg.provider !== 'google_ai_studio' &&
+        isSeniorDevOrchestratorTier(params.tier);
+      let seniorDevDelegatedToQwen4 = false;
+      let qwen4CodingStepCount = 0;
+      const qwen4ToolSummaries: string[] = [];
 
       const runInferenceStep = async (infParams: Parameters<TabbyEngine['streamChatCompletion']>[0]) => {
         if (isComfyStudioTurn && typeof tabby.getGoogleEngine === 'function') {
@@ -637,21 +684,26 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         ]
           .filter(Boolean)
           .join('\n');
-        const activeTools = isFinalStep
+        const isPhase1SeniorDev = isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4;
+        const baseActiveTools = isFinalStep
           ? undefined
           : selectScopedTools({
               prompt: slashInfo.cleanPrompt || promptStr,
               recentContext,
               slashCommand: slashInfo.command,
-              forceLean: slashInfo.command === '/lean' || activePreset === 'minimal',
+              forceLean: isPhase1SeniorDev || slashInfo.command === '/lean' || activePreset === 'minimal',
               forceComfyStudio: isComfyStudioTurn,
               includeSwarmBoardTools,
               builtinTools: BUILTIN_TOOLS_SCHEMA,
-              skillTools: SKILL_TOOLS_SCHEMA,
-              mcpTools: mcp.exportOpenAiTools(),
+              skillTools: isPhase1SeniorDev ? [] : SKILL_TOOLS_SCHEMA,
+              mcpTools: isPhase1SeniorDev ? [] : mcp.exportOpenAiTools(),
               swarmTools: includeSwarmBoardTools ? SWARM_TOOLS_SCHEMA : undefined,
               previouslyUsedTools: usedToolsInTurn,
             });
+        const activeTools =
+          isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4 && Array.isArray(baseActiveTools)
+            ? [HANDOFF_TO_QWEN4_TOOL, ...baseActiveTools]
+            : baseActiveTools;
 
         if (isFinalStep && hasExecutedTools && chatMessages.length > 0) {
           const lastMsg = chatMessages[chatMessages.length - 1];
@@ -668,31 +720,57 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           }
         }
 
+        const stepTier: ModelTier =
+          isSeniorDevOrchestrator && seniorDevDelegatedToQwen4 ? 'high' : params.tier;
+        const stepThinkingBudget: ThinkingBudget =
+          isSeniorDevOrchestrator && seniorDevDelegatedToQwen4 ? 'low' : effectiveThinkingBudget;
+        const stepIndexForEngine =
+          isSeniorDevOrchestrator && seniorDevDelegatedToQwen4 ? qwen4CodingStepCount + 1 : totalStep;
+        const stepCompactThreshold =
+          brainProviderCfg.provider === 'google_ai_studio'
+            ? 140000
+            : isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4
+              ? 11000
+              : compactThreshold;
+
         const isLocalOrchestrator =
           !isComfyStudioTurn &&
           brainProviderCfg.provider !== 'google_ai_studio' &&
-          isStrataOrchestratorTier(params.tier);
+          isStrataOrchestratorTier(stepTier);
         const orchestratorStep = isLocalOrchestrator
-          ? computeOrchestratorStepConfig(params.tier, totalStep, lastStepHadToolError)
+          ? computeOrchestratorStepConfig(stepTier, stepIndexForEngine, lastStepHadToolError)
           : null;
-        const adaptiveCot = computeAdaptiveThinkingConfig(effectiveThinkingBudget, totalStep);
+        const adaptiveCot = computeAdaptiveThinkingConfig(stepThinkingBudget, stepIndexForEngine);
+        const stepModeLabel = isComfyStudioTurn
+          ? effectiveCompanionBrain === 'ollama_vision'
+            ? `ComfyUI Studio • ollama:${effectiveOllamaModel}`
+            : `ComfyUI Studio • ${effectiveCompanionBrain}`
+          : isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4
+            ? 'Senior Dev 14B (Ollama • Hash Out & Orchestrate)'
+            : isSeniorDevOrchestrator && seniorDevDelegatedToQwen4
+              ? `Qwen4 35B-A3B Coder (Low Think • Step ${qwen4CodingStepCount + 1})`
+              : orchestratorStep
+                ? orchestratorStep.modeLabel
+                : adaptiveCot.modeLabel;
         send({
           type: 'ADAPTIVE_COT_STATE',
           payload: {
             threadId: thread!.id,
             stepIndex: totalStep,
-            budget: effectiveThinkingBudget,
-            reasoningEffort: orchestratorStep ? orchestratorStep.reasoningEffort : adaptiveCot.reasoningEffort,
-            reasoningBudgetTokens: orchestratorStep
-              ? orchestratorStep.reasoningBudgetTokens
-              : adaptiveCot.reasoningBudgetTokens,
-            modeLabel: isComfyStudioTurn
-              ? effectiveCompanionBrain === 'ollama_vision'
-                ? `ComfyUI Studio • ollama:${effectiveOllamaModel}`
-                : `ComfyUI Studio • ${effectiveCompanionBrain}`
-              : orchestratorStep
-                ? orchestratorStep.modeLabel
-                : adaptiveCot.modeLabel,
+            budget: stepThinkingBudget,
+            reasoningEffort:
+              isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4
+                ? 'none'
+                : orchestratorStep
+                  ? orchestratorStep.reasoningEffort
+                  : adaptiveCot.reasoningEffort,
+            reasoningBudgetTokens:
+              isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4
+                ? 0
+                : orchestratorStep
+                  ? orchestratorStep.reasoningBudgetTokens
+                  : adaptiveCot.reasoningBudgetTokens,
+            modeLabel: stepModeLabel,
             timestamp: Date.now(),
           },
         });
@@ -702,7 +780,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
             session_id: thread!.id,
             thread_id: thread!.id,
             message_id: assistantMsg.id,
-            chunk: totalStep > 1 ? `\n\n[Step ${totalStep} (${adaptiveCot.modeLabel})]: ` : '',
+            chunk: totalStep > 1 ? `\n\n[Step ${totalStep} (${stepModeLabel})]: ` : '',
             elapsed_ms: Date.now() - turnStartMs,
             token_count: cumulativeThinkingTokens,
             is_finished: false,
@@ -713,7 +791,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         if (imgOffload.offloadedCount > 0) {
           chatMessages.splice(0, chatMessages.length, ...imgOffload.messages);
         }
-        const compactRes = autoCompactMessages(chatMessages, compactThreshold, 6);
+        const compactRes = autoCompactMessages(chatMessages, stepCompactThreshold, 6);
         if (compactRes.didCompact) {
           chatMessages.splice(0, chatMessages.length, ...compactRes.messages);
           send({
@@ -731,12 +809,16 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
 
         emitPhase(
           'prefilling',
-          totalStep === 1 ? 'Processing prompt...' : `Evaluating tool outputs (Step ${step}/${MAX_TOOL_STEPS})...`
+          isSeniorDevOrchestrator && seniorDevDelegatedToQwen4 && qwen4CodingStepCount === 0
+            ? 'Handing coding work to Qwen4 35B-A3B...'
+            : totalStep === 1
+              ? 'Processing prompt...'
+              : `Evaluating tool outputs (Step ${step}/${MAX_TOOL_STEPS})...`
         );
         const result = await runInferenceStep({
-          tier: params.tier,
-          thinkingBudget: effectiveThinkingBudget,
-          stepIndex: totalStep,
+          tier: stepTier,
+          thinkingBudget: stepThinkingBudget,
+          stepIndex: stepIndexForEngine,
           hadToolError: lastStepHadToolError,
           messages: compactRes.messages,
           tools: activeTools,
@@ -827,6 +909,42 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
                     status: 'running',
                   },
                 });
+
+                if (isSeniorDevOrchestrator && toolName === 'handoff_to_qwen4') {
+                  const handoffOutput =
+                    'Handoff accepted. Qwen4 35B-A3B is now taking over the coding, codebase inspection, and verification work.';
+                  db.updateToolExecution(toolExec.id, {
+                    stdout_stream: handoffOutput,
+                    stderr_stream: '',
+                    exit_code: 0,
+                    status: 'success',
+                    duration_ms: 1,
+                  });
+                  send({
+                    type: 'TOOL_EVENT',
+                    payload: {
+                      session_id: thread!.id,
+                      thread_id: thread!.id,
+                      message_id: assistantMsg.id,
+                      tool_execution_id: toolExec.id,
+                      tool_name: toolName,
+                      command: cmdFormatted,
+                      arguments: toolArgs,
+                      output: handoffOutput,
+                      exit_code: 0,
+                      duration_ms: 1,
+                      status: 'success',
+                    },
+                  });
+                  executedToolsThisStep.push({
+                    id: toolExec.id,
+                    toolName,
+                    arguments: toolArgs,
+                    output: handoffOutput,
+                    hadError: false,
+                  });
+                  return;
+                }
 
                 if (emitSubagentEvents) {
                   send({
@@ -1081,6 +1199,120 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
             }
           }
 
+          if (isSeniorDevOrchestrator && seniorDevDelegatedToQwen4 && !abortController.signal.aborted) {
+            const qwen4FinalReport = stepText;
+            if (qwen4FinalReport) {
+              collectedStepNotes.push(`[Qwen4 35B-A3B Coding Report]\n${qwen4FinalReport}`);
+              db.resetStreamingMessageContent(assistantMsg.id, committedFinalContent);
+              send({
+                type: 'STEP_NOTE_COMMITTED',
+                payload: {
+                  session_id: thread.id,
+                  thread_id: thread.id,
+                  message_id: assistantMsg.id,
+                  step,
+                  note: qwen4FinalReport,
+                  committed_content: committedFinalContent,
+                  is_auto_continue: false,
+                },
+              });
+            }
+
+            send({
+              type: 'ADAPTIVE_COT_STATE',
+              payload: {
+                threadId: thread.id,
+                stepIndex: totalStep + 1,
+                budget: 'off',
+                reasoningEffort: 'none',
+                reasoningBudgetTokens: 0,
+                modeLabel: 'Senior Dev 14B (Ollama • Final Prose Review)',
+                timestamp: Date.now(),
+              },
+            });
+            emitPhase('synthesizing_final_prose', 'Handing back to Senior Dev 14B for final prose...');
+
+            const recentBrainstorm = historyMessages
+              .slice(0, -1)
+              .slice(-4)
+              .map((m) => {
+                const txt =
+                  typeof m.content === 'string'
+                    ? m.content
+                    : Array.isArray(m.content)
+                      ? m.content.map((p: any) => p?.text || '').join(' ')
+                      : '';
+                return txt ? `${m.role === 'user' ? 'User' : 'Senior Dev'}: ${txt.slice(0, 600)}` : '';
+              })
+              .filter(Boolean)
+              .join('\n');
+
+            const phase3Messages: Array<{ role: string; content: string }> = [
+              { role: 'system', content: SENIOR_DEV_MALE_FINAL_PROSE_PERSONA },
+              ...(recentBrainstorm
+                ? [{ role: 'user', content: `Prior discussion context:\n${recentBrainstorm}` }]
+                : []),
+              {
+                role: 'user',
+                content: [
+                  `User request:\n${promptStr.slice(0, 1200)}`,
+                  qwen4ToolSummaries.length > 0
+                    ? `Verified tool executions performed by Qwen4 35B-A3B:\n${qwen4ToolSummaries.slice(-12).join('\n').slice(0, 3200)}`
+                    : '',
+                  `Qwen4 35B-A3B technical completion report:\n${(qwen4FinalReport || 'Completed requested inspection/changes.').slice(0, 5500)}`,
+                  'Now write the final response directly to the user in your Cranky Senior Dev voice. Summarize only what was genuinely inspected, implemented, or verified above, highlight any production-bug guardrails, and skip tool calls.',
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+              },
+            ];
+
+            try {
+              const phase3Result = await runInferenceStep({
+                tier: 'senior_dev',
+                thinkingBudget: 'off',
+                stepIndex: totalStep + 1,
+                messages: phase3Messages,
+                tools: undefined,
+                abortSignal: abortController.signal,
+                onThoughtDelta: () => {},
+                onTokenDelta: (delta, _tokenCount, measuredTokPerSec) => {
+                  if (!delta) return;
+                  cumulativeOutputTokens += Math.max(1, Math.ceil(delta.length / 4));
+                  const liveTokPerSec =
+                    measuredTokPerSec ||
+                    tabby.getTelemetry().tokensPerSec ||
+                    Number((cumulativeOutputTokens / Math.max(0.08, (Date.now() - turnStartMs) / 1000)).toFixed(1));
+                  db.appendTokenDelta(assistantMsg.id, thread!.id, delta, cumulativeOutputTokens);
+                  send({
+                    type: 'TOKEN_STREAM',
+                    payload: {
+                      session_id: thread!.id,
+                      thread_id: thread!.id,
+                      message_id: assistantMsg.id,
+                      chunk: delta,
+                      output_tokens: cumulativeOutputTokens,
+                      tokens_per_sec: liveTokPerSec,
+                      is_finished: false,
+                    },
+                  });
+                },
+              });
+              const final12bText =
+                deduplicateRepeatedSequences((phase3Result.content || '').trim()) || qwen4FinalReport;
+              committedFinalContent = committedFinalContent
+                ? `${committedFinalContent}\n\n${final12bText}`
+                : final12bText;
+            } catch (phase3Err) {
+              if (isAbortLikeError(phase3Err)) throw phase3Err;
+              console.error('[PromptTurn] Senior Dev Phase 3 final prose failed, falling back to Qwen4 report:', phase3Err);
+              committedFinalContent = committedFinalContent
+                ? `${committedFinalContent}\n\n${qwen4FinalReport}`
+                : qwen4FinalReport;
+            }
+            break;
+          }
+
           committedFinalContent = committedFinalContent
             ? `${committedFinalContent}\n\n${stepText}`
             : stepText;
@@ -1148,6 +1380,36 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
             tool_call_id: t.id,
             name: t.toolName,
             content: t.output,
+          });
+          if (isSeniorDevOrchestrator && t.toolName !== 'handoff_to_qwen4') {
+            qwen4ToolSummaries.push(
+              `- ${t.toolName}(${JSON.stringify(t.arguments).slice(0, 120)}): ${t.output.slice(0, 260).replace(/\s+/g, ' ')}`
+            );
+          }
+        }
+
+        if (isSeniorDevOrchestrator && seniorDevDelegatedToQwen4) {
+          qwen4CodingStepCount++;
+        }
+
+        if (isSeniorDevOrchestrator && !seniorDevDelegatedToQwen4 && executedToolsThisStep.length > 0) {
+          seniorDevDelegatedToQwen4 = true;
+          if (
+            chatMessages.length > 0 &&
+            chatMessages[0].role === 'system' &&
+            typeof chatMessages[0].content === 'string'
+          ) {
+            const endIdx = chatMessages[0].content.indexOf(SENIOR_DEV_PERSONA_END_MARKER);
+            if (endIdx >= 0) {
+              chatMessages[0].content = chatMessages[0].content
+                .slice(endIdx + SENIOR_DEV_PERSONA_END_MARKER.length)
+                .trimStart();
+            }
+          }
+          chatMessages.push({
+            role: 'user',
+            content:
+              '[ORCHESTRATOR HANDOFF -> QWEN4 35B-A3B CODER]: You are now Qwen4 35B-A3B executing the real codebase inspection, implementation, and build/test verification requested by the Lead Senior Dev (14B). Be thorough and surgical: read real files before editing, avoid production bugs, run build/test verification if code changed, and when done output a crisp, factual technical report of exact files read/changed and verified outputs so the Senior Dev (14B) can write the final review prose.',
           });
         }
 

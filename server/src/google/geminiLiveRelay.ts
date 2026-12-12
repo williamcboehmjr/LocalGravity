@@ -11,6 +11,12 @@ import { BUILTIN_TOOLS_SCHEMA } from '../tools/builtinToolsSchema.js';
 import type { ToolExec, ToolExecutionContext } from '../tools/handlers/types.js';
 import { getPathsConfig } from '../core/pathsConfig.js';
 import { transcribeAudioWithGoogle } from './googleAiEngine.js';
+import { LocalVoiceWorker } from '../voice/localVoiceWorker.js';
+import {
+  buildSeniorDevVoicePersona,
+  resolvePersonaGender,
+  type PersonaGender,
+} from '../voice/seniorDevPersonas.js';
 import {
   readBrainProviderConfig,
   executeGeminiMediaAction,
@@ -431,12 +437,14 @@ function buildCapabilitiesBriefing(params: {
 
 function buildLiveSystemInstruction(params: {
   mode: LiveMode;
+  gender: PersonaGender;
   projectName: string;
   workspaceDigest: string;
   recentThreadText: string;
   capabilitiesBriefing: string;
 }): string {
-  const { mode, projectName, workspaceDigest, recentThreadText, capabilitiesBriefing } = params;
+  const { mode, gender, projectName, workspaceDigest, recentThreadText, capabilitiesBriefing } = params;
+  const seniorDevPersona = buildSeniorDevVoicePersona(gender);
 
   const creativeGuide = [
     'CREATIVE & WORKSPACE POWERS (you can create or edit anything the user asks for and show it live on screen!):',
@@ -458,16 +466,18 @@ function buildLiveSystemInstruction(params: {
   const coreVoiceRules =
     mode === 'grill_me'
       ? [
+          seniorDevPersona,
           `You are LocalGravity's Voice Architect running in /grill-me Brainstorm & Refactor mode for project "${projectName}".`,
           'Your goal is to brainstorm features, stress-test architecture, create visual/code/media artifacts on demand, and uncover high-leverage refactors directly grounded in the real codebase and Harness².',
           'How to talk:',
-          '- Speak like a sharp senior staff engineer pairing live: energetic, concise, conversational (1 to 3 short sentences per turn). NEVER read long bullet lists or raw code syntax aloud.',
+          '- Speak like a sharp senior staff engineer pairing live: concise, conversational (1 to 3 short sentences per turn). NEVER read long bullet lists or raw code syntax aloud.',
           '- Probe before assuming: ask ONE focused question or present ONE crisp Option A vs Option B trade-off at a time so the user can think out loud or interrupt easily.',
           '- Use your codebase inspection tools (`search_workspace_code`, `read_workspace_file`, `list_workspace_files`) and `read_harness` before guessing about architecture or past experience.',
           '- Help converge toward concrete actionable decisions the user can send to /plan when done.',
           creativeGuide,
         ].join('\n')
       : [
+          seniorDevPersona,
           `You are LocalGravity's live voice assistant for project "${projectName}".`,
           'Keep spoken replies natural, concise (1 to 3 sentences when possible), and direct so the user can converse and interrupt naturally.',
           creativeGuide,
@@ -617,13 +627,14 @@ export function registerGeminiLiveRoutes(deps: {
     const query = (req.query || {}) as Record<string, string | undefined>;
     const requestedModel = (query.model || 'gemini-4-live').trim() || 'gemini-4-live';
     const voice = (query.voice || 'Aoede').trim() || 'Aoede';
+    const gender: PersonaGender = resolvePersonaGender(query.gender, voice);
     const mode: LiveMode = query.mode === 'general' ? 'general' : 'grill_me';
     const threadId = query.threadId?.trim() || undefined;
     const projectId = query.projectId?.trim() || undefined;
     const enableGoogleSearch = query.googleSearch !== '0';
 
     console.log(
-      `[GeminiLive] Client connecting (model=${requestedModel}, voice=${voice}, mode=${mode}, threadId=${threadId || 'none'})`
+      `[GeminiLive] Client connecting (model=${requestedModel}, voice=${voice}, gender=${gender}, mode=${mode}, threadId=${threadId || 'none'})`
     );
 
     const sendClient = (payload: Record<string, any>) => {
@@ -668,6 +679,7 @@ export function registerGeminiLiveRoutes(deps: {
     });
     const systemInstructionText = buildLiveSystemInstruction({
       mode,
+      gender,
       projectName,
       workspaceDigest,
       recentThreadText,
@@ -1928,6 +1940,23 @@ export function registerGeminiLiveRoutes(deps: {
       } catch (err: any) {
         lastError = err?.message || 'Whisper unavailable';
       }
+    }
+
+    try {
+      const localText = await LocalVoiceWorker.getInstance(repoRoot).transcribeAudioFileBase64(
+        audioBase64,
+        mimeType
+      );
+      if (localText) {
+        return {
+          ok: true,
+          text: localText,
+          providerUsed: 'local-faster-whisper',
+          modelUsed: 'faster-whisper-base.en',
+        };
+      }
+    } catch (err: any) {
+      lastError = err?.message || lastError || 'Local faster-whisper unavailable';
     }
 
     return {

@@ -34,6 +34,9 @@ export {
   resolveReasoningTokenCap,
   isStrataOrchestratorTier,
   isStrataTier,
+  isOllamaChatTier,
+  isSeniorDevOrchestratorTier,
+  getOllamaModelForTier,
   getStrataProfileForTier,
 } from './modelSpecs.js';
 export type { TierModelSpec, SysRamWarmStatus, TabbyEngineTelemetry } from './modelSpecs.js';
@@ -43,11 +46,25 @@ import {
   resolveReasoningTokenCap,
   isStrataOrchestratorTier,
   isStrataTier,
+  isOllamaChatTier,
+  getOllamaModelForTier,
   getStrataProfileForTier,
   TierModelSpec,
   SysRamWarmStatus,
   TabbyEngineTelemetry,
 } from './modelSpecs.js';
+import {
+  ensureOllamaServerRunning,
+  getOllamaRunningModels,
+  listOllamaModels,
+  prewarmOllamaModel,
+  streamOllamaChat,
+  unloadOllamaModel,
+} from '../tools/handlers/comfyui/ollamaClient.js';
+import {
+  SENIOR_DEV_MALE_CHAT_PERSONA,
+  SENIOR_DEV_PERSONA_MARKER,
+} from '../voice/seniorDevPersonas.js';
 
 
 export interface TabbyEngineOptions {
@@ -169,6 +186,16 @@ export class TabbyEngine implements InferenceBackend {
         throughputMBps: 0,
         lastWarmedAt: null,
       },
+      senior_dev: {
+        tier: 'senior_dev',
+        modelName: TIER_SPECS.senior_dev.modelName,
+        state: 'cold',
+        bytesWarmed: 0,
+        totalBytes: 0,
+        filesCount: 0,
+        throughputMBps: 0,
+        lastWarmedAt: null,
+      },
     };
   }
 
@@ -254,6 +281,7 @@ export class TabbyEngine implements InferenceBackend {
    */
   public async prewarmInactiveTiersInSysRam(): Promise<Record<ModelTier, SysRamWarmStatus>> {
     const allTiers: ModelTier[] = ['low', 'medium', 'high', 'inkling', 'inkling_orch'];
+    this.sysramCache.senior_dev.modelName = TIER_SPECS.senior_dev.modelName;
 
     for (const tier of allTiers) {
       const resolvedName = this.resolveDiskModelName(tier);
@@ -334,12 +362,47 @@ export class TabbyEngine implements InferenceBackend {
     return this.sysramCache;
   }
 
+  private async unloadOllamaChatModelsIfRunning(): Promise<void> {
+    try {
+      const running = await getOllamaRunningModels();
+      const targetBase = getOllamaModelForTier('senior_dev').toLowerCase();
+      for (const m of running) {
+        const lower = (m.name || '').toLowerCase();
+        if (
+          lower === targetBase ||
+          lower.startsWith(`${targetBase}:`) ||
+          lower.startsWith('qwen2.5:14b') ||
+          lower.includes('dommymommy')
+        ) {
+          await unloadOllamaModel(m.name).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  private async resolveOllamaChatModelTag(tier: ModelTier): Promise<string> {
+    const fallback = getOllamaModelForTier(tier);
+    try {
+      const installed = await listOllamaModels();
+      const exact = installed.find((m) => m.name.toLowerCase() === fallback.toLowerCase());
+      if (exact) return exact.name;
+      const prefixed = installed.find((m) => m.name.toLowerCase().startsWith(`${fallback.toLowerCase()}:`));
+      if (prefixed) return prefixed.name;
+    } catch {}
+    return fallback;
+  }
+
   public async checkConnection(tier?: ModelTier): Promise<boolean> {
     if (this.googleEngine.getProvider() === 'google_ai_studio') {
       this.connected = this.googleEngine.getPublicConfig().hasApiKey;
       return this.connected;
     }
     const targetTier = tier || this.activeTier;
+    if (isOllamaChatTier(targetTier)) {
+      const started = await ensureOllamaServerRunning().catch(() => ({ running: false }));
+      this.connected = Boolean(started.running);
+      return this.connected;
+    }
     if (isStrataTier(targetTier)) {
       try {
         const res = await fetch(`${this.getSidecar().getBaseUrl()}/health`, {
@@ -386,6 +449,62 @@ export class TabbyEngine implements InferenceBackend {
     const spec = TIER_SPECS[newTier];
     const resolvedModelName = this.resolveDiskModelName(newTier);
 
+    if (isOllamaChatTier(newTier)) {
+      if (this.gpuLocked) {
+        this.activeTier = newTier;
+        this.connected = false;
+        this.swapStatus = 'idle';
+        throw new InferenceError(
+          'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray or switch to Google AI Studio to run.',
+          { code: 'ENGINE_UNAVAILABLE', retryable: false, provider: 'ollama' }
+        );
+      }
+      const sidecar = this.getSidecar();
+      const sidecarState = await sidecar.getState().catch(() => 'idle');
+      if (sidecarState === 'active' || sidecarState === 'waking' || (await sidecar.isHealthy())) {
+        await sidecar.offloadFromGpu('ollama_senior_dev_chat');
+      }
+      const started = await ensureOllamaServerRunning();
+      if (!started.running) {
+        this.connected = false;
+        if (this.activeGenerationCount === 0) {
+          this.swapStatus = 'error';
+        }
+        throw new InferenceError(started.error || 'Ollama server is unavailable.', {
+          code: 'ENGINE_UNAVAILABLE',
+          retryable: true,
+          provider: 'ollama',
+        });
+      }
+      const modelTag = await this.resolveOllamaChatModelTag(newTier);
+      const warmRes = await prewarmOllamaModel(modelTag, '10m');
+      if (!warmRes.loaded) {
+        this.connected = false;
+        if (this.activeGenerationCount === 0) {
+          this.swapStatus = 'error';
+        }
+        throw new InferenceError(warmRes.error || `Failed to load ${modelTag} in Ollama.`, {
+          code: 'ENGINE_UNAVAILABLE',
+          retryable: true,
+          provider: 'ollama',
+        });
+      }
+      this.activeTier = newTier;
+      this.connected = true;
+      this.lastSwapDurationMs = Math.round(performance.now() - startMs);
+      if (this.activeGenerationCount === 0) {
+        this.swapStatus = 'ready';
+      }
+      this.resetIdleTimer();
+      return {
+        tier: newTier,
+        modelName: modelTag,
+        swapDurationMs: this.lastSwapDurationMs,
+        spec,
+        sysramCache: this.sysramCache,
+      };
+    }
+
     if (isStrataTier(newTier)) {
       if (this.gpuLocked) {
         this.activeTier = newTier;
@@ -396,6 +515,7 @@ export class TabbyEngine implements InferenceBackend {
           { code: 'ENGINE_UNAVAILABLE', retryable: false, provider: 'strata' }
         );
       }
+      await this.unloadOllamaChatModelsIfRunning();
       const sidecar = this.getSidecar();
       const targetProfile = getStrataProfileForTier(newTier);
       const ok = await sidecar.ensureRunning(targetProfile);
@@ -651,6 +771,12 @@ export class TabbyEngine implements InferenceBackend {
     console.log(
       `[TabbyEngine] Offloading model from GPU (${Math.round(this.idleTimeoutMs / 60000)}m timer) to preserve 100% VRAM.`
     );
+    if (isOllamaChatTier(this.activeTier)) {
+      await this.unloadOllamaChatModelsIfRunning();
+      this.connected = false;
+      this.swapStatus = 'idle';
+      return;
+    }
     if (isStrataTier(this.activeTier)) {
       const sidecar = this.getSidecar();
       await sidecar.offloadFromGpu('idle_timeout');
@@ -682,13 +808,24 @@ export class TabbyEngine implements InferenceBackend {
   public getTelemetry(): TabbyEngineTelemetry {
     const spec = TIER_SPECS[this.activeTier];
     const isGoogle = this.googleEngine.getProvider() === 'google_ai_studio';
-    const activeProfile = this.sidecar?.getActiveProfile?.() || getStrataProfileForTier(this.activeTier);
-    const rt = !isGoogle ? this.sidecar?.getActiveRuntimeSummary?.(activeProfile) : null;
-    const kvBudgetTokens =
-      rt?.maxContext ||
-      (this.activeTier === 'inkling' || this.activeTier === 'inkling_orch' ? 65536 : spec.maxSeqLen);
+    const isOllamaChat = !isGoogle && isOllamaChatTier(this.activeTier);
+    const strataProfile = this.sidecar?.getActiveProfile?.() || getStrataProfileForTier(this.activeTier);
+    const activeProfile = isOllamaChat ? getOllamaModelForTier(this.activeTier) : strataProfile;
+    const rt = !isGoogle && !isOllamaChat ? this.sidecar?.getActiveRuntimeSummary?.(strataProfile) : null;
+    const kvBudgetTokens = isOllamaChat
+      ? spec.maxSeqLen
+      : rt?.maxContext ||
+        (this.activeTier === 'inkling' || this.activeTier === 'inkling_orch' ? 65536 : spec.maxSeqLen);
     const cacheMode = rt?.kvCacheMode || spec.cacheMode;
-    const draftMode = rt ? (rt.loopEnabled ? 'off' : rt.mtpEnabled ? 'mtp' : spec.draftMode) : spec.draftMode;
+    const draftMode = isOllamaChat
+      ? 'off'
+      : rt
+        ? rt.loopEnabled
+          ? 'off'
+          : rt.mtpEnabled
+            ? 'mtp'
+            : spec.draftMode
+        : spec.draftMode;
     return {
       connected: isGoogle ? true : this.connected,
       tabbyUrl: this.tabbyBaseUrl,
@@ -713,7 +850,7 @@ export class TabbyEngine implements InferenceBackend {
       autosplitReserveMb: spec.autosplitReserve[0],
       draftMode,
       hybridDraftTokens: spec.hybridDraftTokens,
-      engineType: isGoogle ? 'external' : rt?.engineType || 'strata',
+      engineType: isGoogle ? 'external' : isOllamaChat ? 'external' : rt?.engineType || 'strata',
       loopEnabled: Boolean(rt?.loopEnabled),
       sysramCache: this.sysramCache,
     };
@@ -1038,7 +1175,97 @@ export class TabbyEngine implements InferenceBackend {
       throw new InferenceError('Tabby/Strata request aborted by caller', {
         code: 'ABORTED',
         retryable: false,
-        provider: isStrataTier(params.tier) ? 'strata' : 'tabby',
+        provider: isOllamaChatTier(params.tier) ? 'ollama' : isStrataTier(params.tier) ? 'strata' : 'tabby',
+      });
+    }
+
+    if (isOllamaChatTier(params.tier)) {
+      if (this.gpuLocked) {
+        this.connected = false;
+        this.swapStatus = 'idle';
+        throw new InferenceError(
+          'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray or switch to Google AI Studio to run.',
+          { code: 'ENGINE_UNAVAILABLE', retryable: false, provider: 'ollama' }
+        );
+      }
+
+      const priority: GpuTurnPriority = params.gpuPriority ?? 0;
+      return SwarmTurnScheduler.getInstance().acquireGpuTurn(priority, 'ollama:senior_dev', async () => {
+        const prevSwapStart = performance.now();
+        this.activeGenerationCount += 1;
+        this.swapStatus = 'swapping';
+        try {
+          const sidecar = this.getSidecar();
+          const sidecarState = await sidecar.getState().catch(() => 'idle');
+          if (sidecarState === 'active' || sidecarState === 'waking' || (await sidecar.isHealthy())) {
+            await sidecar.offloadFromGpu('ollama_senior_dev_chat');
+          }
+
+          const started = await ensureOllamaServerRunning();
+          if (!started.running) {
+            this.connected = false;
+            this.swapStatus = 'error';
+            throw new InferenceError(started.error || 'Ollama server is unavailable.', {
+              code: 'ENGINE_UNAVAILABLE',
+              retryable: true,
+              provider: 'ollama',
+            });
+          }
+
+          const targetModel = await this.resolveOllamaChatModelTag(params.tier);
+          this.activeTier = params.tier;
+          this.connected = true;
+          this.lastSwapDurationMs = Math.max(1, Math.round(performance.now() - prevSwapStart));
+          this.swapStatus = 'generating';
+
+          const ollamaMessages = params.messages.map((m) => ({ ...m }));
+          if (
+            ollamaMessages.length > 0 &&
+            ollamaMessages[0].role === 'system' &&
+            typeof ollamaMessages[0].content === 'string' &&
+            !ollamaMessages[0].content.includes(SENIOR_DEV_PERSONA_MARKER)
+          ) {
+            ollamaMessages[0].content = `${SENIOR_DEV_MALE_CHAT_PERSONA}\n\n${ollamaMessages[0].content}`;
+          } else if (ollamaMessages.length === 0 || ollamaMessages[0].role !== 'system') {
+            ollamaMessages.unshift({
+              role: 'system',
+              content: SENIOR_DEV_MALE_CHAT_PERSONA,
+            });
+          }
+
+          const completionParams: InferenceCompletionParams = {
+            ...params,
+            messages: ollamaMessages,
+            onTokenDelta: (delta, tokenCount, measuredTokPerSec) => {
+              if (measuredTokPerSec && measuredTokPerSec > 0) {
+                this.tokensPerSec = measuredTokPerSec;
+                this.lastGenTokPerSec = measuredTokPerSec;
+              }
+              params.onTokenDelta(delta, tokenCount, measuredTokPerSec);
+            },
+          };
+
+          const result = await streamOllamaChat({
+            model: targetModel,
+            keepAlive: '10m',
+            numCtx: 24576,
+            temperature: 0.55,
+            topP: 0.9,
+            repeatPenalty: 1.1,
+            completion: completionParams,
+          });
+
+          if (result.outputTokens > 0) {
+            this.lastCompletionTokens = result.outputTokens;
+          }
+          return result;
+        } finally {
+          this.activeGenerationCount = Math.max(0, this.activeGenerationCount - 1);
+          if (this.activeGenerationCount === 0) {
+            this.swapStatus = this.connected ? 'ready' : 'idle';
+            this.resetIdleTimer();
+          }
+        }
       });
     }
 
@@ -1235,6 +1462,7 @@ export class TabbyEngine implements InferenceBackend {
           if (this.activeGenerationCount <= 1) {
             this.swapStatus = 'swapping';
           }
+          await this.unloadOllamaChatModelsIfRunning();
           const woke = await sidecar.ensureRunning(targetProfile);
           this.lastSwapDurationMs = Math.max(1, Math.round(performance.now() - swapStart));
           if (!woke && !(await sidecar.isHealthy())) {

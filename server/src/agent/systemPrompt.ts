@@ -1,10 +1,12 @@
 import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
+import type { ModelTier } from '../db/database.js';
 import { getPathsConfig } from '../core/pathsConfig.js';
 import { buildCompactRepoMap } from '../tools/repoMap.js';
 import { LspDiagnosticsManager } from '../tools/lspManager.js';
 import { buildLeanSystemDirective } from '../tools/toolScoper.js';
+import { SENIOR_DEV_MALE_CHAT_PERSONA } from '../voice/seniorDevPersonas.js';
 
 export interface BuildSystemDirectiveParams {
   projectName: string;
@@ -18,6 +20,7 @@ export interface BuildSystemDirectiveParams {
   skillsSection: string;
   mcpInstructions: string;
   brainProvider: 'strata' | 'google_ai_studio';
+  tier?: ModelTier;
   resolvedModelDisplayName: string;
   isComfyStudio: boolean;
   comfyDefaultWorkflow?: string;
@@ -85,12 +88,17 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
   const strataDirNorm = paths.strataDir.replace(/\\/g, '/');
   const comfyWfNorm = paths.comfyWorkflowsDir.replace(/\\/g, '/');
 
+  const isSeniorDevLead = p.brainProvider !== 'google_ai_studio' && p.tier === 'senior_dev';
   const engineDirectiveLine =
     p.brainProvider === 'google_ai_studio'
       ? `- Active Brain Inference Provider: Google AI Studio API (${p.resolvedModelDisplayName}) — orchestrated by LocalGravity Central Brain without local Strata GPU.`
-      : `- Strata Engine: Active on ${paths.strataUrl} serving "Qwen4 35B-A3B" (Compact Strata + PLE-Q8 + MTP + Vision) with 131K context and native vision.\n` +
-        `- Strata Root: "${strataDirNorm}"\n` +
-        (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '');
+      : isSeniorDevLead
+        ? `- Local Dual-Model Orchestrator: Lead Senior Dev is Ollama "qwen2.5:14b" (Qwen 2.5 14B, 16K ctx) for conversation, hashing out ideas, and final prose; Coding Specialist is Strata "Qwen4 35B-A3B" (131K ctx) for deep codebase reads, edits, and build/test verification.\n` +
+          `- Strata Root: "${strataDirNorm}"\n` +
+          (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '')
+        : `- Strata Engine: Active on ${paths.strataUrl} serving "Qwen4 35B-A3B" (Compact Strata + PLE-Q8 + MTP + Vision) with 131K context and native vision.\n` +
+          `- Strata Root: "${strataDirNorm}"\n` +
+          (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '');
 
   let systemDirective = '';
   if (p.slashCommand === '/lean') {
@@ -144,6 +152,10 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
       (p.modeDirective ? `${p.modeDirective}\n\n` : '') +
       `=== HARNESS² 8-COMPONENT CONTEXT ===\n${p.compiledHarness}\n` +
       (p.customInstructions ? `Custom Instructions: ${p.customInstructions}\n` : '');
+  }
+
+  if (isSeniorDevLead) {
+    systemDirective = `${SENIOR_DEV_MALE_CHAT_PERSONA}\n\n${systemDirective}`;
   }
 
   return systemDirective;

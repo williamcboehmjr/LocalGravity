@@ -737,23 +737,37 @@ export async function streamOllamaChat(params: {
   model: string;
   keepAlive?: string;
   ollamaUrl?: string;
+  numCtx?: number;
+  temperature?: number;
+  topP?: number;
+  repeatPenalty?: number;
+  think?: boolean;
   completion: InferenceCompletionParams;
 }): Promise<InferenceCompletionResult> {
   const { model, keepAlive, completion } = params;
   const url = params.ollamaUrl || getPathsConfig().ollamaUrl;
   const startTime = performance.now();
 
+  const options: Record<string, any> = {
+    num_ctx: params.numCtx ?? 8192,
+    temperature: params.temperature ?? 0.25,
+  };
+  if (params.topP !== undefined) options.top_p = params.topP;
+  if (params.repeatPenalty !== undefined) options.repeat_penalty = params.repeatPenalty;
+
   const body: Record<string, any> = {
     model,
     messages: convertMessagesToOllamaFormat(completion.messages),
     stream: true,
-    think: false,
     keep_alive: keepAlive || '3m',
-    options: {
-      num_ctx: 8192,
-      temperature: 0.25,
-    },
+    options,
   };
+  if (
+    params.think !== undefined &&
+    (params.think === true || /qwen3|gemma4|deepseek-r1|dommymommy/i.test(model))
+  ) {
+    body.think = params.think;
+  }
   if (completion.tools && completion.tools.length > 0) {
     body.tools = completion.tools;
   }

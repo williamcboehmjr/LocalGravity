@@ -163,7 +163,34 @@ export const TIER_SPECS: Record<ModelTier, TierModelSpec> = {
     hybridDraftTokens: 4,
     estimatedVramGb: 10.5,
   },
+  senior_dev: {
+    tier: 'senior_dev',
+    displayName: 'Orchestrator - Senior Dev 14B → Qwen4',
+    shortLabel: 'Senior Dev 14B → Qwen4',
+    modelName: 'senior-dev-14b-qwen4',
+    fallbackFolderNames: [],
+    bpw: 'Qwen 2.5 14B (Chat/Plan/Prose) → Qwen4 35B-A3B (Code)',
+    maxSeqLen: 24576,
+    cacheMode: 'int8',
+    autosplitReserve: [256],
+    visionOffload: false,
+    draftMode: 'off',
+    hybridDraftTokens: 0,
+    estimatedVramGb: 10.8,
+  },
 };
+
+export function isOllamaChatTier(tier?: ModelTier): boolean {
+  return tier === 'senior_dev';
+}
+
+export function isSeniorDevOrchestratorTier(tier?: ModelTier): boolean {
+  return tier === 'senior_dev';
+}
+
+export function getOllamaModelForTier(_tier?: ModelTier): string {
+  return 'qwen2.5:14b';
+}
 
 export function isStrataOrchestratorTier(tier?: ModelTier): boolean {
   return tier === 'medium' || tier === 'low' || tier === 'inkling_orch';

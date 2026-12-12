@@ -77,6 +77,10 @@ const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
     name: 'Orchestrator - Inkling 2 Mini',
     sub: 'Think Fast (Thinking ON) → Execute Fast (Thinking OFF)',
   },
+  senior_dev: {
+    name: 'Orchestrator - Senior Dev 14B → Qwen4',
+    sub: 'Qwen 2.5 14B (Chat/Prose) → Qwen4 35B-A3B (Code)',
+  },
 };
 
 const BUDGET_LABELS: Record<ThinkingBudget, string> = {
@@ -92,7 +96,7 @@ const BUDGET_LABELS: Record<ThinkingBudget, string> = {
 function isSmallInstalledOllama(m: { name: string; sizeGb: number; installed: boolean }): boolean {
   if (!m.installed) return false;
   const lower = m.name.toLowerCase();
-  if (/embed|bge|nomic|rerank/i.test(lower)) return false;
+  if (/embed|bge|nomic|rerank|dommymommy|qwen2\.5:14b/i.test(lower)) return false;
   if (m.sizeGb > 12) return false;
   if (/(^|[:\-_])(27b|30b|32b|34b|35b|70b|72b|110b|405b)\b/i.test(lower)) return false;
   return true;
@@ -1322,7 +1326,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     );
                   })
                 ) : (
-                  (['high', 'medium', 'inkling', 'inkling_orch'] as ModelTier[]).map((tier) => {
+                  (['high', 'medium', 'inkling', 'inkling_orch', 'senior_dev'] as ModelTier[]).map((tier) => {
                     const isActive = !comfyConfig.studioMode && selectedTier === tier;
                     return (
                       <button
@@ -1385,7 +1389,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           </div>
 
           {/* Thinking Effort Dropdown (hidden for Google/Strata Orchestrators and fast ComfyUI Ollama Vision) */}
-          {!isComfyOllamaMode && !((brainProvider === 'google_ai_studio' && isGoogleOrchestratorModel(selectedGoogleModel)) || (brainProvider !== 'google_ai_studio' && (selectedTier === 'medium' || selectedTier === 'low' || selectedTier === 'inkling_orch'))) && (() => {
+          {!isComfyOllamaMode && !((brainProvider === 'google_ai_studio' && isGoogleOrchestratorModel(selectedGoogleModel)) || (brainProvider !== 'google_ai_studio' && (selectedTier === 'medium' || selectedTier === 'low' || selectedTier === 'inkling_orch' || selectedTier === 'senior_dev'))) && (() => {
             const isGoogle = brainProvider === 'google_ai_studio';
             const googleLevels =
               GOOGLE_THINKING_LEVELS[selectedGoogleModel] || ['low', 'medium', 'high'];
@@ -1585,7 +1589,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               type="button"
               onClick={onOpenGoLive}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11.5px] font-medium transition-colors cursor-pointer shrink-0"
-              title="Go Live — Full-App Voice /grill-me Brainstorm & Gemini Live"
+              title={
+                brainProvider === 'google_ai_studio'
+                  ? 'Go Live — Gemini 4 Live Voice Takeover'
+                  : 'Go Live — Local Voice Mode (Senior Dev 14B)'
+              }
             >
               <AudioLines className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Live</span>

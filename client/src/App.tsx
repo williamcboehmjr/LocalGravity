@@ -111,6 +111,7 @@ export const App: React.FC = () => {
     threadHistoryIndex,
     goBackThread,
     goForwardThread,
+    brainProvider,
   } = useSessionStore();
 
   const {
@@ -1434,6 +1435,7 @@ export const App: React.FC = () => {
             isOpen={isGoLiveOpen}
             onClose={() => setIsGoLiveOpen(false)}
             apiBaseUrl={apiBaseUrl}
+            brainProvider={brainProvider}
             threadId={sessionId}
             projectId={activeProjectId}
             projectName={projects.find((p) => p.id === activeProjectId)?.name}
