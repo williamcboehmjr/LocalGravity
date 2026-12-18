@@ -9,28 +9,37 @@ interface MobileRemoteModalProps {
 }
 
 export const MobileRemoteModal: React.FC<MobileRemoteModalProps> = ({ isOpen, onClose }) => {
-  const { sessionId } = useSessionStore();
+  const { sessionId, apiBaseUrl } = useSessionStore();
   const [copied, setCopied] = useState(false);
   const defaultHost = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
   const [remoteUrl, setRemoteUrl] = useState(`http://${defaultHost}:3390/?session=${sessionId}`);
   const [primaryIp, setPrimaryIp] = useState(defaultHost);
+  const [remotePort, setRemotePort] = useState<string>('3390');
 
   useEffect(() => {
-    // Query Central Brain for detected network IP
-    fetch('/api/remote/info')
-      .then((res) => res.json())
+    if (!isOpen) return;
+    const base = apiBaseUrl || `http://${defaultHost}:3390`;
+    fetch(`${base}/api/runtime/ports`)
+      .then((res) => {
+        if (!res.ok) throw new Error('ports endpoint unavailable');
+        return res.json();
+      })
       .then((data) => {
-        if (data.remote_url) {
-          setRemoteUrl(`${data.remote_url}/?session=${sessionId}`);
-          setPrimaryIp(data.primary_ip);
+        const lanBase = data.httpsLanUrl || data.lanUrl;
+        if (lanBase) {
+          const sep = String(lanBase).includes('?') ? '&' : '?';
+          setRemoteUrl(`${String(lanBase).replace(/\/+$/, '')}/${sep}session=${encodeURIComponent(sessionId)}`);
+          setPrimaryIp(data.lanIp || defaultHost);
+          setRemotePort(String(data.httpsPort || data.daemonPort || '3390'));
         }
       })
       .catch(() => {
-        // Fallback using current hostname
         const host = window.location.hostname || 'localhost';
-        setRemoteUrl(`http://${host}:3390/?session=${sessionId}`);
+        setRemoteUrl(`http://${host}:3390/?session=${encodeURIComponent(sessionId)}`);
+        setPrimaryIp(host);
+        setRemotePort('3390');
       });
-  }, [sessionId, isOpen]);
+  }, [sessionId, isOpen, apiBaseUrl, defaultHost]);
 
   if (!isOpen) return null;
 
@@ -58,7 +67,7 @@ export const MobileRemoteModal: React.FC<MobileRemoteModalProps> = ({ isOpen, on
         <div className="p-5 flex flex-col items-center text-center space-y-4 flex-1 min-h-0 overflow-y-auto">
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-950/60 text-blue-400 border border-blue-800/40 text-[11px] font-mono">
             <Wifi className="w-3 h-3 text-emerald-400" />
-            <span>LAN: {primaryIp}:3390</span>
+            <span>LAN: {primaryIp}:{remotePort}</span>
           </div>
 
           {/* QR Code Container */}

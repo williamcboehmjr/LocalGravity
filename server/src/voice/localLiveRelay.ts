@@ -2,16 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { LocalGravityDB } from '../db/database.js';
-import { getPathsConfig } from '../core/pathsConfig.js';
 import { LlamaMoESidecar } from '../tabby/llamaSidecar.js';
-import {
-  ensureOllamaServerRunning,
-  listOllamaModels,
-  prewarmOllamaModel,
-  unloadOllamaModel,
-} from '../tools/handlers/comfyui/ollamaClient.js';
-import { LocalVoiceWorker } from './localVoiceWorker.js';
-import { LocalLiveRamWarmer } from './localLiveRamWarmer.js';
+import { MiniCpmLiveWorker } from './minicpmLiveWorker.js';
 import {
   buildSeniorDevVoicePersona,
   resolvePersonaGender,
@@ -20,22 +12,17 @@ import {
 
 type LiveMode = 'grill_me' | 'general';
 
-const VOICE_MAP: Record<string, string> = {
-  bella: 'af_bella',
-  heart: 'af_heart',
-  sky: 'af_sky',
-  nicole: 'af_nicole',
-  adam: 'am_adam',
-  michael: 'am_michael',
-  george: 'bm_george',
-  // Graceful fallback if client still holds a Gemini voice name in localStorage
-  aoede: 'af_bella',
-  kore: 'af_heart',
-  zephyr: 'af_sky',
-  puck: 'am_adam',
-  charon: 'bm_george',
-  fenrir: 'am_michael',
-};
+const CHUNK_BYTES = 32_000; // 1.0s @ 16kHz PCM16 mono
+const PREROLL_BYTES = 11_200; // ~0.35s rolling pre-roll (even byte aligned)
+const MIN_TAIL_FLUSH_BYTES = 4_000; // ~0.125s minimum speech tail to flush
+const FIRST_CHUNK_MIN_PAD_BYTES = 32_000; // 1.0s clean audio frame when ending on first chunk
+const SPEECH_RMS_THRESHOLD = 0.022;
+const SPEECH_ONSET_FRAMES = 2;
+const BARGE_IN_RMS_THRESHOLD = 0.08;
+const BARGE_IN_MIN_FRAMES = 3;
+const SILENCE_END_TURN_MS = 750;
+const ECHO_GUARD_AFTER_PLAYBACK_MS = 450;
+const PLAYBACK_FALLBACK_MS = 12_000;
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -49,13 +36,6 @@ const IGNORED_DIRS = new Set([
   'coverage',
   '.cache',
 ]);
-
-function resolveVoiceId(voiceName: string): string {
-  const key = voiceName.trim().toLowerCase();
-  if (VOICE_MAP[key]) return VOICE_MAP[key];
-  if (/^[ab][fm]_[a-z]+$/i.test(key)) return key;
-  return 'af_bella';
-}
 
 function resolveWorkspaceDigest(
   db: LocalGravityDB,
@@ -76,7 +56,7 @@ function resolveWorkspaceDigest(
 
   const files: string[] = [];
   const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
-  while (queue.length > 0 && files.length < 40) {
+  while (queue.length > 0 && files.length < 12) {
     const cur = queue.shift()!;
     let entries: fs.Dirent[];
     try {
@@ -85,10 +65,10 @@ function resolveWorkspaceDigest(
       continue;
     }
     for (const entry of entries) {
-      if (files.length >= 40) break;
+      if (files.length >= 12) break;
       if (entry.name.startsWith('.')) continue;
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name) && cur.depth < 2) {
+        if (!IGNORED_DIRS.has(entry.name) && cur.depth < 1) {
           queue.push({ dir: path.join(cur.dir, entry.name), depth: cur.depth + 1 });
         }
       } else if (entry.isFile()) {
@@ -99,17 +79,17 @@ function resolveWorkspaceDigest(
 
   return {
     projectName,
-    digest: `Project: ${projectName} (${root})\nKey files:\n${files.join('\n')}`.slice(0, 2000),
+    digest: `Project: ${projectName}\nTop files: ${files.join(', ')}`.slice(0, 350),
   };
 }
 
 function buildRecentThreadSummary(db: LocalGravityDB, threadId?: string): string {
   if (!threadId) return '';
   try {
-    const msgs = db.listMessages(threadId).slice(-6);
+    const msgs = db.listMessages(threadId).slice(-2);
     if (msgs.length === 0) return '';
     return msgs
-      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 260)}`)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`)
       .join('\n');
   } catch {
     return '';
@@ -126,31 +106,17 @@ function buildLocalLiveSystemPrompt(params: {
   const personaBlock = buildSeniorDevVoicePersona(params.gender);
   const modePrompt =
     params.mode === 'grill_me'
-      ? `You are in LIVE /grill-me ARCHITECT MODE for "${params.projectName}". Challenge vague ideas, ask sharp follow-up questions one at a time, take charge of the conversation, and push the design toward concrete engineering choices.`
-      : `You are in LIVE VOICE MODE for "${params.projectName}". Drive the conversation decisively and help the user brainstorm, debug, or review ideas.`;
+      ? `LIVE /grill-me MODE for "${params.projectName}": challenge vague ideas, ask one sharp follow-up question at a time, and keep responses crisp.`
+      : `LIVE VOICE MODE for "${params.projectName}": brainstorm naturally and concisely.`;
 
   return [
     personaBlock,
     modePrompt,
-    'Voice Output Rules (CRITICAL):',
-    '- Your responses are direct and spoken aloud via TTS.',
-    '- Use practical, unpoetic language in 1 to 3 crisp conversational sentences per turn.',
-    '- NEVER output markdown formatting, bullet lists, code blocks, backticks, emojis, or asterisk stage directions.',
-    `Workspace context:\n${params.digest}`,
-    params.recentThread ? `Recent thread context:\n${params.recentThread}` : '',
+    params.digest,
+    params.recentThread ? `Recent chat:\n${params.recentThread}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');
-}
-
-function cleanTextForSpeech(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\*[^*]{1,80}\*/g, ' ')
-    .replace(/[`*_#>~]/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 function computePcm16Rms(pcmBuf: Buffer): number {
@@ -164,14 +130,12 @@ function computePcm16Rms(pcmBuf: Buffer): number {
   return Math.sqrt(sumSq / sampleCount);
 }
 
-function popCompleteSentence(buffer: string): { sentence: string; remainder: string } | null {
-  const match = /^([\s\S]+?(?:[.!?]+(?:\s+|$)|\n+))([\s\S]*)$/.exec(buffer);
-  if (!match) return null;
-  const candidate = match[1].trim();
-  if (candidate.length < 18 && !/\n/.test(match[1])) {
-    return null;
-  }
-  return { sentence: candidate, remainder: match[2] };
+function appendPrerollRing(existing: Buffer, incoming: Buffer): Buffer {
+  const combined = existing.length > 0 ? Buffer.concat([existing, incoming]) : incoming;
+  if (combined.length <= PREROLL_BYTES) return combined;
+  const start = combined.length - PREROLL_BYTES;
+  const alignedStart = start + (start % 2);
+  return combined.subarray(alignedStart);
 }
 
 export function registerLocalLiveRoutes(deps: {
@@ -180,20 +144,17 @@ export function registerLocalLiveRoutes(deps: {
   repoRoot: string;
 }): void {
   const { app, db, repoRoot } = deps;
-  LocalLiveRamWarmer.getInstance().scheduleBackgroundWarmup(repoRoot);
 
   app.get('/ws/local-live', { websocket: true }, (clientSocket, req) => {
     const query = (req.query || {}) as Record<string, string | undefined>;
-    const requestedModel = (query.model || 'qwen2.5:14b').trim() || 'qwen2.5:14b';
     const voiceName = (query.voice || 'Bella').trim() || 'Bella';
-    const kokoroVoice = resolveVoiceId(voiceName);
     const gender: PersonaGender = resolvePersonaGender(query.gender, voiceName);
     const mode: LiveMode = query.mode === 'general' ? 'general' : 'grill_me';
     const threadId = query.threadId?.trim() || undefined;
     const projectId = query.projectId?.trim() || undefined;
 
     console.log(
-      `[LocalLive] Client connecting (model=${requestedModel}, voice=${voiceName}->${kokoroVoice}, gender=${gender}, mode=${mode}, threadId=${threadId || 'none'})`
+      `[LocalLive] Client connecting to MiniCPM-o 4.5 (voice=${voiceName}, gender=${gender}, mode=${mode}, threadId=${threadId || 'none'})`
     );
 
     const sendClient = (payload: Record<string, any>) => {
@@ -206,9 +167,158 @@ export function registerLocalLiveRoutes(deps: {
 
     let clientClosed = false;
     let sessionReady = false;
-    let activeModel = requestedModel;
-    let activeTurnAbort: AbortController | null = null;
-    let turnQueue: Promise<void> = Promise.resolve();
+    let generatingTurn = false;
+    let clientPlaying = false;
+    let echoGuardUntil = 0;
+    let inSpeech = false;
+    let speechOnsetFrames = 0;
+    let onsetChunks: Buffer[] = [];
+    let sentSpeechChunksInTurn = 0;
+    let bargeInFrames = 0;
+    let bargeInChunks: Buffer[] = [];
+    let prerollBuf: Buffer = Buffer.alloc(0);
+    let pcmChunks: Buffer[] = [];
+    let pcmTotalBytes = 0;
+    let silenceTimer: NodeJS.Timeout | null = null;
+    let playbackFallbackTimer: NodeJS.Timeout | null = null;
+
+    const isAssistantActive = () =>
+      generatingTurn || clientPlaying || Date.now() < echoGuardUntil;
+
+    const clearPlaybackFallbackTimer = () => {
+      if (playbackFallbackTimer) {
+        clearTimeout(playbackFallbackTimer);
+        playbackFallbackTimer = null;
+      }
+    };
+
+    const schedulePlaybackFallback = () => {
+      clearPlaybackFallbackTimer();
+      playbackFallbackTimer = setTimeout(() => {
+        playbackFallbackTimer = null;
+        if (clientPlaying) {
+          clientPlaying = false;
+          echoGuardUntil = Date.now() + ECHO_GUARD_AFTER_PLAYBACK_MS;
+        }
+      }, PLAYBACK_FALLBACK_MS);
+      playbackFallbackTimer.unref?.();
+    };
+
+    const clearSilenceTimer = () => {
+      if (silenceTimer) {
+        clearTimeout(silenceTimer);
+        silenceTimer = null;
+      }
+    };
+
+    const resetSpeechState = (keepPreroll = false) => {
+      clearSilenceTimer();
+      inSpeech = false;
+      speechOnsetFrames = 0;
+      onsetChunks = [];
+      sentSpeechChunksInTurn = 0;
+      pcmChunks = [];
+      pcmTotalBytes = 0;
+      if (!keepPreroll) {
+        prerollBuf = Buffer.alloc(0);
+      }
+    };
+
+    const worker = MiniCpmLiveWorker.getInstance(repoRoot);
+    worker.cancelIdleUnload();
+
+    const dispatchAudioSlice = (slice: Buffer, isLastChunk: boolean) => {
+      void worker.sendAudioChunk(slice, 16000, isLastChunk).catch((err: any) => {
+        if (isLastChunk) {
+          generatingTurn = false;
+        }
+        if (!clientClosed) {
+          console.warn('[LocalLive] MiniCPM audio_chunk error:', err?.message || err);
+          if (isLastChunk) {
+            sendClient({
+              type: 'LIVE_ERROR',
+              error: err?.message || 'MiniCPM-o 4.5 audio turn failed',
+            });
+          }
+        }
+      });
+    };
+
+    const appendPcm = (buf: Buffer) => {
+      if (buf.length === 0) return;
+      pcmChunks.push(buf);
+      pcmTotalBytes += buf.length;
+    };
+
+    const drainFullChunks = (): number => {
+      if (pcmTotalBytes < CHUNK_BYTES) return 0;
+      let merged = pcmChunks.length === 1 ? pcmChunks[0] : Buffer.concat(pcmChunks);
+      let drained = 0;
+      while (merged.length >= CHUNK_BYTES) {
+        const slice = Buffer.from(merged.subarray(0, CHUNK_BYTES));
+        merged = merged.subarray(CHUNK_BYTES);
+        drained++;
+        sentSpeechChunksInTurn++;
+        dispatchAudioSlice(slice, false);
+      }
+      if (merged.length > 0) {
+        pcmChunks = [Buffer.from(merged)];
+        pcmTotalBytes = merged.length;
+      } else {
+        pcmChunks = [];
+        pcmTotalBytes = 0;
+      }
+      return drained;
+    };
+
+    const finishUserUtterance = () => {
+      if (!inSpeech || isAssistantActive() || clientClosed) return;
+      inSpeech = false;
+      speechOnsetFrames = 0;
+      onsetChunks = [];
+      const hadPriorChunks = sentSpeechChunksInTurn > 0;
+      sentSpeechChunksInTurn = 0;
+
+      if (pcmTotalBytes >= MIN_TAIL_FLUSH_BYTES) {
+        const merged = pcmChunks.length === 1 ? pcmChunks[0] : Buffer.concat(pcmChunks);
+        pcmChunks = [];
+        pcmTotalBytes = 0;
+
+        let outBuf = merged;
+        if (!hadPriorChunks && outBuf.length < FIRST_CHUNK_MIN_PAD_BYTES) {
+          const padded = Buffer.alloc(FIRST_CHUNK_MIN_PAD_BYTES);
+          outBuf.copy(padded, 0, 0, outBuf.length);
+          outBuf = padded;
+        }
+        console.log(`[LocalLive] VAD turn end -> generating (tailBytes=${outBuf.length}, hadPrior=${hadPriorChunks})`);
+        generatingTurn = true;
+        sendClient({ type: 'LIVE_THOUGHT' });
+        dispatchAudioSlice(outBuf, true);
+      } else {
+        pcmChunks = [];
+        pcmTotalBytes = 0;
+        if (hadPriorChunks) {
+          console.log('[LocalLive] VAD turn end -> generating (endTurn)');
+          generatingTurn = true;
+          sendClient({ type: 'LIVE_THOUGHT' });
+          void worker.endTurn().catch((err: any) => {
+            generatingTurn = false;
+            if (!clientClosed) {
+              console.warn('[LocalLive] MiniCPM end_turn error:', err?.message || err);
+            }
+          });
+        }
+      }
+    };
+
+    const resetSilenceTimer = () => {
+      clearSilenceTimer();
+      silenceTimer = setTimeout(() => {
+        silenceTimer = null;
+        finishUserUtterance();
+      }, SILENCE_END_TURN_MS);
+      silenceTimer.unref?.();
+    };
 
     const { projectName, digest } = resolveWorkspaceDigest(db, repoRoot, projectId, threadId);
     const recentThread = buildRecentThreadSummary(db, threadId);
@@ -219,207 +329,16 @@ export function registerLocalLiveRoutes(deps: {
       digest,
       recentThread,
     });
-    const history: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-      { role: 'system', content: systemPrompt },
-    ];
-
-    // Simple RMS Voice Activity Detection state for 16kHz PCM16 audio chunks
-    const preRollChunks: Buffer[] = [];
-    let speechChunks: Buffer[] = [];
-    let inSpeech = false;
-    let totalSpeechBytes = 0;
-    let silenceMs = 0;
-    let consecutiveBargeInChunks = 0;
-
-    const resetVad = () => {
-      preRollChunks.length = 0;
-      speechChunks = [];
-      inSpeech = false;
-      totalSpeechBytes = 0;
-      silenceMs = 0;
-      consecutiveBargeInChunks = 0;
-    };
-
-    const abortActiveTurn = (notifyClient: boolean) => {
-      if (activeTurnAbort) {
-        activeTurnAbort.abort();
-        activeTurnAbort = null;
-      }
-      if (notifyClient) {
-        sendClient({ type: 'LIVE_INTERRUPTED' });
-      }
-    };
-
-    const runAssistantTurn = (userText: string) => {
-      const cleanUser = userText.trim();
-      if (!cleanUser || clientClosed || !sessionReady) return;
-
-      abortActiveTurn(false);
-      const controller = new AbortController();
-      activeTurnAbort = controller;
-
-      turnQueue = turnQueue
-        .catch(() => {})
-        .then(async () => {
-          if (controller.signal.aborted || clientClosed) return;
-
-          history.push({ role: 'user', content: cleanUser });
-          // Keep bounded conversational window inside 8K context
-          while (history.length > 21) {
-            history.splice(1, 2);
-          }
-
-          sendClient({ type: 'LIVE_THOUGHT' });
-
-          const ollamaUrl = getPathsConfig(repoRoot).ollamaUrl;
-          const worker = LocalVoiceWorker.getInstance(repoRoot);
-          let assistantFull = '';
-          let sentenceBuffer = '';
-          let ttsQueue: Promise<void> = Promise.resolve();
-
-          const enqueueSentenceTts = (sentenceText: string) => {
-            const spoken = cleanTextForSpeech(sentenceText);
-            if (!spoken || controller.signal.aborted || clientClosed) return;
-
-            ttsQueue = ttsQueue
-              .catch(() => {})
-              .then(async () => {
-                if (controller.signal.aborted || clientClosed) return;
-                const { pcm16Base64, sampleRate } = await worker.synthesizePcm16(
-                  spoken,
-                  kokoroVoice,
-                  1.05
-                );
-                if (controller.signal.aborted || clientClosed || !pcm16Base64) return;
-                const pcmBuf = Buffer.from(pcm16Base64, 'base64');
-                const MAX_PCM_CHUNK_BYTES = 48000;
-                for (let offset = 0; offset < pcmBuf.length; offset += MAX_PCM_CHUNK_BYTES) {
-                  if (controller.signal.aborted || clientClosed) return;
-                  const slice = pcmBuf.subarray(offset, Math.min(pcmBuf.length, offset + MAX_PCM_CHUNK_BYTES));
-                  sendClient({
-                    type: 'LIVE_AUDIO',
-                    data: slice.toString('base64'),
-                    mimeType: `audio/pcm;rate=${sampleRate}`,
-                  });
-                }
-                sendClient({
-                  type: 'LIVE_OUTPUT_TRANSCRIPT',
-                  text: spoken + ' ',
-                  finished: false,
-                });
-              });
-          };
-
-          try {
-            const ollamaChatBody: Record<string, any> = {
-              model: activeModel,
-              messages: history,
-              stream: true,
-              keep_alive: '10m',
-              options: {
-                num_ctx: 4096,
-                temperature: 0.65,
-                top_p: 0.9,
-                repeat_penalty: 1.1,
-              },
-            };
-            if (/qwen3|gemma4|deepseek-r1|dommymommy/i.test(activeModel)) {
-              ollamaChatBody.think = false;
-            }
-            const res = await fetch(`${ollamaUrl}/api/chat`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(ollamaChatBody),
-              signal: controller.signal,
-            });
-
-            if (!res.ok || !res.body) {
-              const errTxt = await res.text().catch(() => res.statusText);
-              throw new Error(`Ollama (${activeModel}) error ${res.status}: ${errTxt.slice(0, 240)}`);
-            }
-
-            const reader = res.body.getReader();
-            const decoder = new TextDecoder();
-            let rawBuf = '';
-
-            while (true) {
-              if (controller.signal.aborted || clientClosed) {
-                try {
-                  await reader.cancel();
-                } catch {}
-                break;
-              }
-              const { value, done } = await reader.read();
-              if (done) break;
-              rawBuf += decoder.decode(value, { stream: true });
-              const lines = rawBuf.split('\n');
-              rawBuf = lines.pop() ?? '';
-
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-                let parsed: any;
-                try {
-                  parsed = JSON.parse(trimmed);
-                } catch {
-                  continue;
-                }
-                if (parsed?.error) {
-                  throw new Error(String(parsed.error));
-                }
-                const delta = parsed?.message?.content;
-                if (typeof delta === 'string' && delta.length > 0) {
-                  assistantFull += delta;
-                  sentenceBuffer += delta;
-                  let popped = popCompleteSentence(sentenceBuffer);
-                  while (popped) {
-                    enqueueSentenceTts(popped.sentence);
-                    sentenceBuffer = popped.remainder;
-                    popped = popCompleteSentence(sentenceBuffer);
-                  }
-                }
-              }
-            }
-
-            if (!controller.signal.aborted && !clientClosed && sentenceBuffer.trim()) {
-              enqueueSentenceTts(sentenceBuffer);
-            }
-            await ttsQueue;
-
-            if (!controller.signal.aborted && !clientClosed) {
-              const cleanFinal = cleanTextForSpeech(assistantFull);
-              if (cleanFinal) {
-                history.push({ role: 'assistant', content: cleanFinal });
-                sendClient({
-                  type: 'LIVE_OUTPUT_TRANSCRIPT',
-                  text: '',
-                  finished: true,
-                });
-              }
-              sendClient({ type: 'LIVE_TURN_COMPLETE' });
-            }
-          } catch (err: any) {
-            if (!controller.signal.aborted && !clientClosed && err?.name !== 'AbortError') {
-              sendClient({
-                type: 'LIVE_ERROR',
-                error: err?.message || 'Local Live generation failed',
-              });
-            }
-          } finally {
-            if (activeTurnAbort === controller) {
-              activeTurnAbort = null;
-            }
-          }
-        });
-    };
 
     const initializeSession = async () => {
+      const tStart = Date.now();
       try {
         const sidecar = LlamaMoESidecar.getInstance();
         if (sidecar.isGpuLocked()) {
           sendClient({
             type: 'LIVE_ERROR',
-            error: 'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray to start Local Live.',
+            error:
+              'GPU is locked in Gaming Mode (0 MB VRAM). Disable Gaming Mode in the LocalGravity Tray to start Local Live.',
           });
           try {
             clientSocket.close(1008, 'GPU locked in Gaming Mode');
@@ -427,7 +346,6 @@ export function registerLocalLiveRoutes(deps: {
           return;
         }
 
-        // Offload Strata (~15 GB) so Qwen 2.5 14B (~9 GB) fits comfortably in VRAM with headroom
         sendClient({
           type: 'LIVE_LOADING',
           stage: 'gpu',
@@ -436,71 +354,85 @@ export function registerLocalLiveRoutes(deps: {
         });
         const state = await sidecar.getState();
         if (state === 'active' || state === 'waking' || (await sidecar.isHealthy())) {
-          await sidecar.offloadFromGpu('local_live_session');
+          await sidecar.offloadFromGpu('minicpm_live_session');
           await new Promise((r) => setTimeout(r, 300));
         }
         if (clientClosed) return;
 
-        const ollamaStart = await ensureOllamaServerRunning();
-        if (!ollamaStart.running) {
-          throw new Error(ollamaStart.error || 'Failed to start local Ollama server.');
-        }
-        if (clientClosed) return;
-
-        const installed = await listOllamaModels();
-        const matchExact = installed.find(
-          (m) => m.name.toLowerCase() === requestedModel.toLowerCase()
-        );
-        const matchPrefix = installed.find((m) =>
-          m.name.toLowerCase().startsWith(`${requestedModel.toLowerCase()}:`)
-        );
-        const matchQwen14 = installed.find((m) => /^qwen2\.5:14b\b/i.test(m.name));
-        const matchNonEmbed = installed.find((m) => !/embed|bge|nomic|rerank/i.test(m.name));
-        const chosen =
-          matchExact?.name || matchPrefix?.name || matchQwen14?.name || matchNonEmbed?.name;
-        if (!chosen) {
-          throw new Error('No Ollama models found. Install qwen2.5:14b first.');
-        }
-
-        if (chosen !== requestedModel) {
-          sendClient({
-            type: 'LIVE_FALLBACK',
-            from: requestedModel,
-            to: chosen,
-            reason: 'Selected local voice model',
-          });
-        }
-        activeModel = chosen;
-
         sendClient({
           type: 'LIVE_LOADING',
-          stage: 'ollama',
-          progress: 45,
-          detail: `Hot-swapping ${activeModel} from RAM → VRAM...`,
+          stage: 'minicpm',
+          progress: 50,
+          detail: worker.isLoaded()
+            ? 'MiniCPM-o 4.5 ready in VRAM...'
+            : 'Loading MiniCPM-o 4.5 (Unified Voice-to-Voice)...',
         });
-        const warmRes = await prewarmOllamaModel(activeModel, '10m');
-        if (!warmRes.loaded) {
-          throw new Error(warmRes.error || `Failed to load ${activeModel} in Ollama.`);
-        }
-        if (clientClosed) {
-          await unloadOllamaModel(activeModel).catch(() => {});
-          return;
-        }
-
-        const worker = LocalVoiceWorker.getInstance(repoRoot);
-        sendClient({
-          type: 'LIVE_LOADING',
-          stage: 'voice',
-          progress: 80,
-          detail: worker.isWarmed()
-            ? 'Local voice engine ready in RAM...'
-            : 'Loading CPU voice engine (Whisper + Kokoro)...',
-        });
+        const tWarmup = Date.now();
         await worker.warmup();
+        console.log(`[LocalLive] MiniCPM warmup ready in ${Date.now() - tWarmup}ms`);
         if (clientClosed) {
-          await unloadOllamaModel(activeModel).catch(() => {});
+          worker.scheduleIdleUnload(30_000);
           return;
         }
+
+        sendClient({
+          type: 'LIVE_LOADING',
+          stage: 'prepare',
+          progress: 85,
+          detail: 'Preparing voice session...',
+        });
+        const tPrep = Date.now();
+        await worker.prepare(systemPrompt, gender);
+        console.log(`[LocalLive] MiniCPM prepare ready in ${Date.now() - tPrep}ms (total ${Date.now() - tStart}ms)`);
+        if (clientClosed) {
+          worker.scheduleIdleUnload(30_000);
+          return;
+        }
+
+        worker.setStreamHandlers({
+          onAudio: (pcm16Base64, sampleRate, text) => {
+            if (clientClosed || !pcm16Base64) return;
+            generatingTurn = true;
+            clientPlaying = true;
+            clearPlaybackFallbackTimer();
+            resetSpeechState(true);
+            sendClient({
+              type: 'LIVE_AUDIO',
+              data: pcm16Base64,
+              mimeType: `audio/pcm;rate=${sampleRate}`,
+            });
+            if (text) {
+              sendClient({
+                type: 'LIVE_OUTPUT_TRANSCRIPT',
+                text,
+                finished: false,
+              });
+            }
+          },
+          onText: (text) => {
+            if (clientClosed || !text) return;
+            sendClient({
+              type: 'LIVE_OUTPUT_TRANSCRIPT',
+              text,
+              finished: false,
+            });
+          },
+          onTurnComplete: () => {
+            generatingTurn = false;
+            bargeInFrames = 0;
+            bargeInChunks = [];
+            if (clientPlaying) {
+              schedulePlaybackFallback();
+            }
+            if (clientClosed) return;
+            sendClient({
+              type: 'LIVE_OUTPUT_TRANSCRIPT',
+              text: '',
+              finished: true,
+            });
+            sendClient({ type: 'LIVE_TURN_COMPLETE' });
+          },
+        });
 
         sendClient({
           type: 'LIVE_LOADING',
@@ -511,17 +443,18 @@ export function registerLocalLiveRoutes(deps: {
         sessionReady = true;
         sendClient({
           type: 'LIVE_READY',
-          model: activeModel,
+          model: 'MiniCPM-o-4.5',
           voice: voiceName,
           gender,
           mode,
           projectName,
         });
       } catch (err: any) {
+        console.error('[LocalLive] Initialization failed:', err?.message || err);
         if (!clientClosed) {
           sendClient({
             type: 'LIVE_ERROR',
-            error: err?.message || 'Unable to start Local Live voice session.',
+            error: err?.message || 'Unable to start MiniCPM-o 4.5 Local Live session.',
           });
         }
       }
@@ -538,105 +471,139 @@ export function registerLocalLiveRoutes(deps: {
         return;
       }
 
+      if (msg.type === 'PLAYBACK_DONE') {
+        clearPlaybackFallbackTimer();
+        clientPlaying = false;
+        echoGuardUntil = Date.now() + ECHO_GUARD_AFTER_PLAYBACK_MS;
+        bargeInFrames = 0;
+        bargeInChunks = [];
+        return;
+      }
+
       if (msg.type === 'AUDIO_CHUNK' && typeof msg.data === 'string' && msg.data.length > 0) {
         const chunkBuf = Buffer.from(msg.data, 'base64');
-        const chunkMs = (chunkBuf.length / 2 / 16000) * 1000;
+        if (chunkBuf.length < 2) return;
         const rms = computePcm16Rms(chunkBuf);
 
-        // Barge-in if user speaks continuously while assistant is responding
-        if (activeTurnAbort) {
-          if (rms > 0.022) {
-            consecutiveBargeInChunks++;
-            if (consecutiveBargeInChunks >= 3) {
-              abortActiveTurn(true);
+        if (isAssistantActive()) {
+          if (rms >= BARGE_IN_RMS_THRESHOLD) {
+            bargeInFrames++;
+            bargeInChunks.push(chunkBuf);
+            if (bargeInChunks.length > 4) {
+              bargeInChunks.shift();
+            }
+            if (bargeInFrames >= BARGE_IN_MIN_FRAMES) {
+              console.log(`[LocalLive] Barge-in triggered (rms=${rms.toFixed(3)})`);
+              clearPlaybackFallbackTimer();
+              generatingTurn = false;
+              clientPlaying = false;
+              echoGuardUntil = 0;
               inSpeech = true;
-              speechChunks = [chunkBuf];
-              totalSpeechBytes = chunkBuf.length;
-              silenceMs = 0;
-              consecutiveBargeInChunks = 0;
+              speechOnsetFrames = SPEECH_ONSET_FRAMES;
+              onsetChunks = [];
+              sentSpeechChunksInTurn = 0;
+              bargeInFrames = 0;
+              worker.interrupt();
+              sendClient({ type: 'LIVE_INTERRUPTED' });
+              pcmChunks = bargeInChunks;
+              pcmTotalBytes = pcmChunks.reduce((acc, b) => acc + b.length, 0);
+              bargeInChunks = [];
+              drainFullChunks();
+              resetSilenceTimer();
             }
           } else {
-            consecutiveBargeInChunks = 0;
+            bargeInFrames = 0;
+            bargeInChunks = [];
+            prerollBuf = appendPrerollRing(prerollBuf, chunkBuf);
           }
           return;
         }
 
-        if (!inSpeech) {
-          preRollChunks.push(chunkBuf);
-          if (preRollChunks.length > 3) preRollChunks.shift();
-          if (rms > 0.016) {
-            inSpeech = true;
-            speechChunks = [...preRollChunks];
-            totalSpeechBytes = speechChunks.reduce((acc, b) => acc + b.length, 0);
-            silenceMs = 0;
-          }
-        } else {
-          speechChunks.push(chunkBuf);
-          totalSpeechBytes += chunkBuf.length;
-          if (rms > 0.012) {
-            silenceMs = 0;
-          } else {
-            silenceMs += chunkMs;
-          }
-
-          if (silenceMs >= 720 || totalSpeechBytes >= 16000 * 2 * 18) {
-            const utteranceBuf = Buffer.concat(speechChunks);
-            const minBytes = Math.floor(16000 * 2 * 0.32);
-            resetVad();
-
-            if (utteranceBuf.length >= minBytes) {
-              void LocalVoiceWorker.getInstance(repoRoot)
-                .transcribePcm16(utteranceBuf, 16000)
-                .then((transcript) => {
-                  const clean = transcript.trim();
-                  if (!clean || clean.length < 2 || /^[.\s,!?]+$/.test(clean) || clientClosed) return;
-                  sendClient({
-                    type: 'LIVE_INPUT_TRANSCRIPT',
-                    text: clean,
-                    finished: true,
-                  });
-                  runAssistantTurn(clean);
-                })
-                .catch((sttErr: any) => {
-                  console.warn('[LocalLive] STT failed:', sttErr?.message || sttErr);
-                });
+        if (rms >= SPEECH_RMS_THRESHOLD) {
+          if (!inSpeech) {
+            speechOnsetFrames++;
+            onsetChunks.push(chunkBuf);
+            if (speechOnsetFrames >= SPEECH_ONSET_FRAMES) {
+              console.log(`[LocalLive] VAD speech start (rms=${rms.toFixed(3)})`);
+              inSpeech = true;
+              sentSpeechChunksInTurn = 0;
+              if (prerollBuf.length > 0) {
+                appendPcm(prerollBuf);
+                prerollBuf = Buffer.alloc(0);
+              }
+              for (const c of onsetChunks) appendPcm(c);
+              onsetChunks = [];
+              drainFullChunks();
+              resetSilenceTimer();
             }
+          } else {
+            appendPcm(chunkBuf);
+            drainFullChunks();
+            resetSilenceTimer();
           }
+        } else if (inSpeech) {
+          appendPcm(chunkBuf);
+          drainFullChunks();
+        } else {
+          if (onsetChunks.length > 0) {
+            for (const c of onsetChunks) {
+              prerollBuf = appendPrerollRing(prerollBuf, c);
+            }
+            speechOnsetFrames = 0;
+            onsetChunks = [];
+          }
+          prerollBuf = appendPrerollRing(prerollBuf, chunkBuf);
         }
       } else if (msg.type === 'TEXT_TURN' && typeof msg.text === 'string' && msg.text.trim()) {
-        resetVad();
-        runAssistantTurn(msg.text.trim());
-      } else if (msg.type === 'INTERRUPT') {
-        resetVad();
-        abortActiveTurn(true);
-      } else if (msg.type === 'END_TURN') {
-        if (inSpeech && speechChunks.length > 0) {
-          const utteranceBuf = Buffer.concat(speechChunks);
-          resetVad();
-          void LocalVoiceWorker.getInstance(repoRoot)
-            .transcribePcm16(utteranceBuf, 16000)
-            .then((transcript) => {
-              const clean = transcript.trim();
-              if (clean && !clientClosed) {
-                sendClient({ type: 'LIVE_INPUT_TRANSCRIPT', text: clean, finished: true });
-                runAssistantTurn(clean);
-              }
-            })
-            .catch(() => {});
+        if (generatingTurn || clientPlaying) {
+          worker.interrupt();
         }
+        clearPlaybackFallbackTimer();
+        generatingTurn = true;
+        clientPlaying = false;
+        echoGuardUntil = 0;
+        resetSpeechState(false);
+        bargeInFrames = 0;
+        bargeInChunks = [];
+        sendClient({ type: 'LIVE_THOUGHT' });
+        void worker.sendTextTurn(msg.text.trim()).catch((err: any) => {
+          generatingTurn = false;
+          if (!clientClosed) {
+            sendClient({
+              type: 'LIVE_ERROR',
+              error: err?.message || 'MiniCPM-o 4.5 text turn failed',
+            });
+          }
+        });
+      } else if (msg.type === 'INTERRUPT') {
+        clearPlaybackFallbackTimer();
+        generatingTurn = false;
+        clientPlaying = false;
+        echoGuardUntil = Date.now() + ECHO_GUARD_AFTER_PLAYBACK_MS;
+        resetSpeechState(false);
+        bargeInFrames = 0;
+        bargeInChunks = [];
+        worker.interrupt();
+        sendClient({ type: 'LIVE_INTERRUPTED' });
       }
     });
 
     clientSocket.on('close', () => {
       clientClosed = true;
-      abortActiveTurn(false);
-      resetVad();
-      void unloadOllamaModel(activeModel).catch(() => {});
+      sessionReady = false;
+      generatingTurn = false;
+      clientPlaying = false;
+      clearPlaybackFallbackTimer();
+      bargeInFrames = 0;
+      bargeInChunks = [];
+      resetSpeechState(false);
+      worker.interrupt();
+      worker.setStreamHandlers({});
+      worker.scheduleIdleUnload(30_000);
     });
 
     clientSocket.on('error', () => {
       clientClosed = true;
-      abortActiveTurn(false);
     });
   });
 }

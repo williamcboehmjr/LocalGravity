@@ -75,6 +75,14 @@ export const TaskChecklist: React.FC<TaskChecklistProps> = ({ onSync }) => {
 
       {/* Scrollable Checklist + File Checkpoints Review */}
       <div className="flex-1 overflow-y-auto p-3 space-y-5">
+        {parsedTasks.length === 0 ? (
+          <div className="p-4 rounded-xl bg-[#16171A] border border-[#222328] text-center space-y-1 text-[#8E8E93]">
+            <div className="text-xs font-medium text-[#E3E3E3]">No tasks tracked yet</div>
+            <div className="text-[11px] text-[#6E6E73]">
+              Task lists created during <code className="text-[#8AB4F8]">/plan</code> or multi-step builds appear here.
+            </div>
+          </div>
+        ) : (
         <div className="space-y-4">
           {categories.map((cat) => {
             const tasksInCat = parsedTasks.filter((t) => (t.category || 'General') === cat);
@@ -117,6 +125,7 @@ export const TaskChecklist: React.FC<TaskChecklistProps> = ({ onSync }) => {
             );
           })}
         </div>
+        )}
 
         {/* LocalGravity File Checkpoints & Diff Review */}
         <div className="pt-3 border-t border-[#222226] space-y-2 select-none">

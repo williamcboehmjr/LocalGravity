@@ -63,6 +63,12 @@ export const SessionList: React.FC<SessionListProps> = ({
   const [viewMode, setViewMode] = useState<'projects' | 'history'>('projects');
   const [localOnly, setLocalOnly] = useState(false);
 
+  useEffect(() => {
+    if (workspacePath && !isAddingProject) {
+      setNewProjPath(workspacePath);
+    }
+  }, [workspacePath, isAddingProject]);
+
   // Global Cmd/Ctrl+N shortcut for New Conversation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -223,7 +229,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                 </span>
               )}
 
-              <div className="hidden group-hover:flex items-center gap-0.5">
+              <div className="flex md:hidden md:group-hover:flex items-center gap-0.5">
                 <button
                   type="button"
                   onClick={(e) => handleStartRename(s.id, s.title, e)}
@@ -302,7 +308,7 @@ export const SessionList: React.FC<SessionListProps> = ({
       {/* Projects Section Header */}
       <div className="flex items-center justify-between px-2 py-1.5">
         <span className="text-[11px] font-medium text-[#6E6E73]">
-          {viewMode === 'history' ? 'All Conversations' : 'Projects'}
+          {viewMode === 'history' ? 'Project History' : 'Projects'}
         </span>
         <div className="flex items-center gap-1">
           {viewMode !== 'history' && (

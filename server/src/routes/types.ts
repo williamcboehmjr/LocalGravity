@@ -47,6 +47,7 @@ export interface RouteContext {
     tier: ModelTier;
     thinkingBudget: ThinkingBudget;
     attachments?: any[];
+    executionPolicy?: 'always_proceed' | 'request_review' | 'ask_before_running';
   }) => Promise<void>;
   stopGenerationHandler: (threadId?: string, rawTurnId?: string) => Promise<any>;
 }

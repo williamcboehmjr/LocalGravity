@@ -72,7 +72,7 @@ export const HarnessWorkbenchTab: React.FC = () => {
   };
 
   const handleSaveComponent = async () => {
-    if (!activeComp) return;
+    if (!activeComp || activeComp.kind === 'directory') return;
     try {
       const res = await fetch(`${apiBaseUrl}/api/harness/component`, {
         method: 'PUT',
@@ -93,6 +93,14 @@ export const HarnessWorkbenchTab: React.FC = () => {
   };
 
   const handleTriggerPpcLoop = async () => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'Run a sample Propose-Probe-Compose diagnostic cycle? This will append a verified probe lesson into .localgravity/harness/EXPERIENCE.md.'
+      )
+    ) {
+      return;
+    }
     setIsRunningPpc(true);
     try {
       const res = await fetch(`${apiBaseUrl}/api/harness/ppc`, {
@@ -194,21 +202,50 @@ export const HarnessWorkbenchTab: React.FC = () => {
         <div className="flex-1 flex flex-col min-h-0 p-2.5 space-y-2">
           <div className="flex items-center justify-between text-[11px] font-mono text-[#9A9A9E]">
             <span>{activeComp.relativePath}</span>
-            <button
-              type="button"
-              onClick={handleSaveComponent}
-              className="px-2.5 py-1 rounded bg-[#242427] hover:bg-[#2E2E32] border border-[#34343A] text-[#E3E3E3] font-sans font-medium flex items-center gap-1"
-            >
-              <Save className="w-3 h-3" />
-              <span>Save Component</span>
-            </button>
+            {activeComp.kind !== 'directory' ? (
+              <button
+                type="button"
+                onClick={handleSaveComponent}
+                className="px-2.5 py-1 rounded bg-[#242427] hover:bg-[#2E2E32] border border-[#34343A] text-[#E3E3E3] font-sans font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Save className="w-3 h-3" />
+                <span>Save Component</span>
+              </button>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 font-sans text-[10.5px]">
+                Directory (Read-Only)
+              </span>
+            )}
           </div>
 
-          <textarea
-            value={editorText}
-            onChange={(e) => setEditorText(e.target.value)}
-            className="flex-1 w-full bg-[#101012] border border-[#2C2C30] focus:border-[#8AB4F8] rounded-xl p-3 font-mono text-xs text-[#E3E3E3] outline-none resize-none leading-relaxed"
-          />
+          {activeComp.kind === 'directory' ? (
+            <div className="flex-1 w-full bg-[#101012] border border-[#2C2C30] rounded-xl p-3 font-mono text-xs text-[#E3E3E3] overflow-y-auto space-y-1.5">
+              <div className="text-[11px] text-[#8E8E93] font-sans pb-1 border-b border-[#222226]">
+                Entries inside <span className="font-mono text-[#E3E3E3]">{activeComp.relativePath}</span>:
+              </div>
+              {activeComp.entries && activeComp.entries.length > 0 ? (
+                activeComp.entries.map((entry) => (
+                  <div
+                    key={entry}
+                    className="flex items-center gap-2 px-2 py-1 rounded bg-[#18181B] border border-[#26262A] text-[11.5px]"
+                  >
+                    <FolderGit2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">{entry}</span>
+                  </div>
+                ))
+              ) : (
+                <div className="text-[11px] text-[#6E6E73] font-sans py-4 text-center">
+                  Directory is currently empty.
+                </div>
+              )}
+            </div>
+          ) : (
+            <textarea
+              value={editorText}
+              onChange={(e) => setEditorText(e.target.value)}
+              className="flex-1 w-full bg-[#101012] border border-[#2C2C30] focus:border-[#8AB4F8] rounded-xl p-3 font-mono text-xs text-[#E3E3E3] outline-none resize-none leading-relaxed"
+            />
+          )}
         </div>
       )}
 

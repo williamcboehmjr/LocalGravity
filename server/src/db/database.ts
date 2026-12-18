@@ -51,6 +51,8 @@ export interface MessageRecord {
   thinking_duration_ms: number;
   thinking_tokens: number;
   output_tokens: number;
+  model_name?: string;
+  tokens_per_sec?: number;
   attachments: string; // JSON array
   created_at: string;
 }
@@ -182,6 +184,8 @@ export class LocalGravityDB {
         thinking_duration_ms INTEGER NOT NULL DEFAULT 0,
         thinking_tokens INTEGER NOT NULL DEFAULT 0,
         output_tokens INTEGER NOT NULL DEFAULT 0,
+        model_name TEXT NOT NULL DEFAULT '',
+        tokens_per_sec REAL NOT NULL DEFAULT 0,
         attachments TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
@@ -274,6 +278,12 @@ export class LocalGravityDB {
     } catch {}
     try {
       this.db.exec(`ALTER TABLE threads ADD COLUMN branched_from_message_id TEXT NOT NULL DEFAULT ''`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN model_name TEXT NOT NULL DEFAULT ''`);
+    } catch {}
+    try {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN tokens_per_sec REAL NOT NULL DEFAULT 0`);
     } catch {}
 
     try {
@@ -927,6 +937,8 @@ export class LocalGravityDB {
     thinking_duration_ms?: number;
     thinking_tokens?: number;
     output_tokens?: number;
+    model_name?: string;
+    tokens_per_sec?: number;
     attachments?: unknown[];
   }): MessageRecord {
     const id = input.id || crypto.randomUUID();
@@ -940,6 +952,8 @@ export class LocalGravityDB {
       thinking_duration_ms: input.thinking_duration_ms || 0,
       thinking_tokens: input.thinking_tokens || 0,
       output_tokens: input.output_tokens || 0,
+      model_name: input.model_name || '',
+      tokens_per_sec: input.tokens_per_sec || 0,
       attachments: JSON.stringify(input.attachments || []),
       created_at: now,
     };
@@ -948,10 +962,10 @@ export class LocalGravityDB {
       .prepare(
         `INSERT INTO messages (
           id, thread_id, role, content, thinking_content, thinking_duration_ms,
-          thinking_tokens, output_tokens, attachments, created_at
+          thinking_tokens, output_tokens, model_name, tokens_per_sec, attachments, created_at
         ) VALUES (
           @id, @thread_id, @role, @content, @thinking_content, @thinking_duration_ms,
-          @thinking_tokens, @output_tokens, @attachments, @created_at
+          @thinking_tokens, @output_tokens, @model_name, @tokens_per_sec, @attachments, @created_at
         )`
       )
       .run(record);
@@ -959,6 +973,28 @@ export class LocalGravityDB {
     this.syncMessageFts(id);
     this.updateThread(input.thread_id, {});
     return record;
+  }
+
+  public updateMessageMeta(
+    messageId: string,
+    meta: { model_name?: string; tokens_per_sec?: number; output_tokens?: number }
+  ): void {
+    const sets: string[] = [];
+    const params: Record<string, unknown> = { id: messageId };
+    if (typeof meta.model_name === 'string') {
+      sets.push('model_name = @model_name');
+      params.model_name = meta.model_name;
+    }
+    if (typeof meta.tokens_per_sec === 'number' && Number.isFinite(meta.tokens_per_sec)) {
+      sets.push('tokens_per_sec = @tokens_per_sec');
+      params.tokens_per_sec = meta.tokens_per_sec;
+    }
+    if (typeof meta.output_tokens === 'number' && Number.isFinite(meta.output_tokens)) {
+      sets.push('output_tokens = @output_tokens');
+      params.output_tokens = meta.output_tokens;
+    }
+    if (sets.length === 0) return;
+    this.db.prepare(`UPDATE messages SET ${sets.join(', ')} WHERE id = @id`).run(params);
   }
 
   public updateMessageAttachments(messageId: string, attachments: unknown[]): void {

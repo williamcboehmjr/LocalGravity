@@ -17,6 +17,11 @@ import {
   ChevronDown,
   X,
   Clock,
+  FileDiff,
+  Code2,
+  Terminal,
+  Bot,
+  Network,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -40,7 +45,6 @@ import { VisionPreviewTab } from './components/right-canvas/VisionPreviewTab';
 import { HarnessWorkbenchTab } from './components/right-canvas/HarnessWorkbenchTab';
 import { TaskChecklist } from './components/right-canvas/TaskChecklist';
 import { PlanViewer } from './components/right-canvas/PlanViewer';
-import { EvidenceDrawer } from './components/right-canvas/EvidenceDrawer';
 import { OverviewSidebar } from './components/right-canvas/OverviewSidebar';
 import { ExtensionsTab } from './components/right-canvas/ExtensionsTab';
 import { SwarmBoardTab } from './components/right-canvas/SwarmBoardTab';
@@ -103,6 +107,7 @@ export const App: React.FC = () => {
     hydrateMessagesFromServer,
     clearMessages,
     deleteSession,
+    pushThreadHistory,
     dpiScale,
     zoomIn,
     zoomOut,
@@ -118,6 +123,8 @@ export const App: React.FC = () => {
     activeTab,
     setActiveTab,
     parsedTasks,
+    checkpoints,
+    artifacts,
     setCheckpoints,
     setArtifacts,
   } = useArtifactStore();
@@ -141,6 +148,9 @@ export const App: React.FC = () => {
   }, []);
 
   // Refresh active thread messages when returning to the app (e.g., Android/mobile WebView resume)
+  const handleSelectThreadRef = useRef<
+    ((threadId: string, opts?: { keepMobileDrawer?: boolean }) => Promise<void>) | null
+  >(null);
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -151,7 +161,7 @@ export const App: React.FC = () => {
           curState.sessionId &&
           curState.sessionId !== 'thread-default'
         ) {
-          handleSelectThread(curState.sessionId, { keepMobileDrawer: true });
+          void handleSelectThreadRef.current?.(curState.sessionId, { keepMobileDrawer: true });
         }
       }
     };
@@ -170,6 +180,25 @@ export const App: React.FC = () => {
   const [isAutomationsOpen, setIsAutomationsOpen] = useState(false);
   const [isGoLiveOpen, setIsGoLiveOpen] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMoreMenu(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMoreMenu]);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
   const [showSkillsDrawer, setShowSkillsDrawer] = useState(false);
@@ -243,6 +272,7 @@ export const App: React.FC = () => {
   const {
     wsRef,
     reconnectCountdown,
+    reconnectTotalSeconds,
     reconnectAttempt,
     handleManualReconnect,
     timerCountdown,
@@ -292,13 +322,26 @@ export const App: React.FC = () => {
         tier,
         thinkingBudget: budget,
         modelName:
-          storeSnap.brainProvider === 'google_ai_studio'
+          storeSnap.comfyConfig?.studioMode
+            ? storeSnap.comfyConfig.companionBrain === 'gemini_flash'
+              ? 'Gemini 3.8 Flash (ComfyUI Studio)'
+              : storeSnap.comfyConfig.companionBrain === 'gemma4_litert'
+              ? 'Gemma 4 E4B (ComfyUI Studio)'
+              : storeSnap.comfyConfig.companionBrain === 'strata'
+              ? 'Strata (Qwen4 Unbound v1.4)'
+              : storeSnap.comfyConfig.ollamaModel || 'ComfyUI Ollama Vision'
+            : storeSnap.brainProvider === 'google_ai_studio'
             ? getGoogleModelOption(storeSnap.selectedGoogleModel).name
-            : tier === 'low'
-            ? 'Qwen3.5-4B-EXL3-4.0bpw'
-            : tier === 'medium'
-            ? 'Qwen3.8-27B-EXL3-11.5GB'
-            : 'Swift 1.5 Flash-Next',
+            : (
+                {
+                  high: 'Qwen4 35B-A3B Unbound v1.4',
+                  medium: 'Orchestrator - Qwen4 Unbound v1.4',
+                  low: 'Orchestrator - Qwen4 Unbound v1.4',
+                  inkling: 'Inkling 2 Mini',
+                  inkling_orch: 'Orchestrator - Inkling 2 Mini',
+                  senior_dev: 'Orchestrator - Senior Dev 14B → Qwen4 Unbound v1.4',
+                } as Record<string, string>
+              )[tier] || 'Qwen4 35B-A3B Unbound v1.4',
         timestamp: Date.now(),
         toolCalls: [],
       });
@@ -334,8 +377,10 @@ export const App: React.FC = () => {
             prompt: text,
             tier,
             thinking_budget: budget,
+            brain_provider: storeSnap.brainProvider,
             google_model: storeSnap.selectedGoogleModel,
-            attachments: attachments && attachments.length > 0 ? attachments : images,
+            images,
+            attachments,
             execution_policy: policy,
             executionPolicy: policy,
           }),
@@ -357,8 +402,8 @@ export const App: React.FC = () => {
   );
 
   const handleQuickSend = useCallback(
-    (prompt: string) => {
-      handleSendPrompt(prompt);
+    (prompt: string, images?: string[], attachments?: FileAttachmentItem[]) => {
+      handleSendPrompt(prompt, images, undefined, undefined, attachments);
     },
     [handleSendPrompt]
   );
@@ -526,6 +571,7 @@ export const App: React.FC = () => {
           if (listRes.ok) {
             const listData = await listRes.json();
             setThreads(listData.threads || [data.thread], data.thread.id);
+            pushThreadHistory(data.thread.id);
             clearMessages();
           }
         }
@@ -561,10 +607,11 @@ export const App: React.FC = () => {
     const reqId = ++selectThreadReqCounterRef.current;
 
     try {
+      const currentApiBase = useSessionStore.getState().apiBaseUrl;
       const [msgRes, swarmRes, artRes] = await Promise.all([
-        fetch(`${apiBaseUrl}/api/threads/${threadId}/messages`, { signal: abortCtrl.signal }),
-        fetch(`${apiBaseUrl}/api/swarm/${threadId}`, { signal: abortCtrl.signal }).catch(() => null),
-        fetch(`${apiBaseUrl}/api/artifacts?thread_id=${encodeURIComponent(threadId)}`, {
+        fetch(`${currentApiBase}/api/threads/${threadId}/messages`, { signal: abortCtrl.signal }),
+        fetch(`${currentApiBase}/api/swarm/${threadId}`, { signal: abortCtrl.signal }).catch(() => null),
+        fetch(`${currentApiBase}/api/artifacts?thread_id=${encodeURIComponent(threadId)}`, {
           signal: abortCtrl.signal,
         }).catch(() => null),
       ]);
@@ -621,6 +668,7 @@ export const App: React.FC = () => {
       }
     } catch {}
   };
+  handleSelectThreadRef.current = handleSelectThread;
 
   const handleSelectProject = async (projId: string) => {
     try {
@@ -639,6 +687,7 @@ export const App: React.FC = () => {
       }
     } catch {}
   };
+  handleSelectThreadRef.current = handleSelectThread;
 
   const handleClearContext = async () => {
     clearMessages();
@@ -647,6 +696,7 @@ export const App: React.FC = () => {
       await fetch(`${apiBaseUrl}/api/threads/${sessionId}/clear`, { method: 'POST' });
     } catch {}
   };
+  handleSelectThreadRef.current = handleSelectThread;
 
   const handleExportThread = () => {
     setShowMoreMenu(false);
@@ -661,15 +711,23 @@ export const App: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const handleArtifactSync = (newMarkdown: string, artifactName: string = 'task.md') => {
+  const handleArtifactSync = (
+    newMarkdown: string,
+    artifactName: string = 'task.md',
+    artifactId?: string,
+    artifactType?: string
+  ) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
           id: 'sync-' + Date.now(),
           type: 'ARTIFACT_SYNC',
           payload: {
+            ...(artifactId ? { id: artifactId } : {}),
+            ...(artifactType ? { type: artifactType } : {}),
             session_id: sessionId,
             artifact_name: artifactName,
+            title: artifactName,
             content: newMarkdown,
             version: Date.now(),
           },
@@ -906,7 +964,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* More Actions Menu (⋮) */}
-            <div className="relative">
+            <div className="relative" ref={moreMenuRef}>
               <button
                 type="button"
                 onClick={() => setShowMoreMenu(!showMoreMenu)}
@@ -1000,7 +1058,11 @@ export const App: React.FC = () => {
         {!isConnected && (
           <div className="shrink-0 bg-gradient-to-r from-amber-950/90 via-amber-900/80 to-amber-950/90 border-b border-amber-600/40 px-3 sm:px-4 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs sm:text-sm text-amber-200 select-none z-20">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-              <ReconnectBadge secondsRemaining={reconnectCountdown} totalSeconds={3} attempt={reconnectAttempt} />
+              <ReconnectBadge
+                secondsRemaining={reconnectCountdown}
+                totalSeconds={reconnectTotalSeconds}
+                attempt={reconnectAttempt}
+              />
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping shrink-0" />
               <span className="font-semibold text-amber-100 whitespace-nowrap">Brain is offline or restarting</span>
               <span className="text-amber-400/60 hidden sm:inline">•</span>
@@ -1338,40 +1400,59 @@ export const App: React.FC = () => {
               <OverviewSidebar onCloseDrawer={() => setShowRightDrawer(false)} />
             ) : (
               <>
-                <div className="flex items-center justify-between px-2 py-1 bg-[#18181B] border border-[#26262A] rounded-xl shrink-0">
+                <div className="flex items-center justify-between gap-1 px-2 py-1 bg-[#18181B] border border-[#26262A] rounded-xl shrink-0">
                   <button
                     type="button"
                     onClick={() => setActiveTab('none')}
-                    className="flex items-center gap-1.5 text-[11.5px] font-medium text-[#A1A1AA] hover:text-[#E3E3E3] px-1.5 py-0.5 rounded-md hover:bg-[#222327] transition-colors cursor-pointer"
+                    className="flex items-center gap-1 text-[11.5px] font-medium text-[#A1A1AA] hover:text-[#E3E3E3] px-1.5 py-0.5 rounded-md hover:bg-[#222327] transition-colors cursor-pointer shrink-0"
+                    title="Back to Overview"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Overview</span>
+                    <span className="hidden xl:inline">Overview</span>
                   </button>
-                  <span className="text-[11px] font-medium text-[#8E8E93] pr-1.5">
-                    {activeTab === 'changes'
-                      ? 'Review'
-                      : activeTab === 'editor'
-                      ? 'Files'
-                      : activeTab === 'terminal'
-                      ? 'Terminal'
-                      : activeTab === 'extensions'
-                      ? 'Extensions'
-                      : activeTab === 'subagents'
-                      ? 'Subagents'
-                      : activeTab === 'tasks'
-                      ? 'Task Checklist'
-                      : activeTab === 'plan'
-                      ? 'Artifacts'
-                      : activeTab === 'swarm'
-                      ? 'Swarm Board'
-                      : activeTab === 'preview'
-                      ? 'Vision Preview'
-                      : activeTab === 'harness'
-                      ? 'Task Harness'
-                      : activeTab === 'evidence'
-                      ? 'Evidence'
-                      : activeTab}
-                  </span>
+                  <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
+                    {(() => {
+                      const activeSubagentCount = subagentTasks.filter(
+                        (s) => (!s.thread_id || s.thread_id === sessionId) && s.status === 'running'
+                      ).length;
+                      const workingSwarmCount = (swarmState?.members || []).filter(
+                        (m) => m.state === 'working'
+                      ).length;
+                      const quickTabs = [
+                        { id: 'changes' as const, label: 'Review', icon: FileDiff, count: checkpoints.length },
+                        { id: 'plan' as const, label: 'Artifacts', icon: FileText, count: artifacts.length },
+                        { id: 'editor' as const, label: 'Files', icon: Code2, count: 0 },
+                        { id: 'terminal' as const, label: 'Terminal', icon: Terminal, count: 0 },
+                        { id: 'tasks' as const, label: 'Tasks', icon: ListTodo, count: Math.max(0, totalTasks - completedTasks) },
+                        { id: 'subagents' as const, label: 'Subagents', icon: Bot, count: activeSubagentCount },
+                        { id: 'swarm' as const, label: 'Swarm', icon: Network, count: workingSwarmCount },
+                      ];
+                      return quickTabs.map((qt) => {
+                        const Icon = qt.icon;
+                        const isSel = activeTab === qt.id;
+                        return (
+                          <button
+                            key={qt.id}
+                            type="button"
+                            onClick={() => setActiveTab(qt.id)}
+                            title={qt.label}
+                            className={`relative flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] transition-colors cursor-pointer shrink-0 ${
+                              isSel
+                                ? 'bg-[#28292F] text-[#E8EAED] font-medium'
+                                : 'text-[#8E8E93] hover:text-[#E3E3E3] hover:bg-[#222327]'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            {qt.count > 0 && (
+                              <span className="px-1 min-w-[14px] h-[14px] rounded-full bg-[#388BFD]/20 text-[#8AB4F8] text-[9.5px] font-mono flex items-center justify-center leading-none">
+                                {qt.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      });
+                    })()}
+                  </div>
                 </div>
 
                 {/* Active Workbench View Card */}
@@ -1399,10 +1480,11 @@ export const App: React.FC = () => {
                   {activeTab === 'plan' && (
                     <PlanViewer
                       onProceedPlan={(p) => handleSendPrompt(p)}
-                      onSyncArtifact={(doc, content) => handleArtifactSync(content, doc)}
+                      onSyncArtifact={(doc, content, artifactId, artifactType) =>
+                        handleArtifactSync(content, doc, artifactId, artifactType)
+                      }
                     />
                   )}
-                  {activeTab === 'evidence' && <EvidenceDrawer />}
                   {activeTab === 'swarm' && <SwarmBoardTab />}
                 </div>
               </>

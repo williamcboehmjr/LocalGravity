@@ -123,11 +123,17 @@ async function runGoogleAiEngineTests() {
     );
     assert.equal(normalizeGoogleModelId('gemini-4-neon'), 'gemini-4-neon');
     assert.equal(normalizeGoogleModelId('neon'), 'gemini-4-neon');
+    assert.equal(normalizeGoogleModelId('gemini-helium'), 'gemini-helium');
+    assert.equal(normalizeGoogleModelId('helium'), 'gemini-helium');
+    assert.equal(
+      normalizeGoogleModelId('orchestrator-neon-helium'),
+      'orchestrator-neon-helium'
+    );
     assert.equal(
       normalizeGoogleModelId('orchestrator-neon-hydrogen'),
       'orchestrator-neon-hydrogen'
     );
-    assert.equal(normalizeGoogleModelId('orchestrator-neon'), 'orchestrator-neon-hydrogen');
+    assert.equal(normalizeGoogleModelId('orchestrator-neon'), 'orchestrator-neon-helium');
     assert.equal(
       normalizeGoogleModelId('orchestrator-carbon-neon'),
       'orchestrator-carbon-neon'
@@ -137,9 +143,12 @@ async function runGoogleAiEngineTests() {
       'orchestrator-carbon-neon'
     );
 
+    assert.equal(isGoogleOrchestratorModel('orchestrator-neon-helium'), true);
     assert.equal(isGoogleOrchestratorModel('orchestrator-neon-hydrogen'), true);
     assert.equal(isGoogleOrchestratorModel('orchestrator-carbon-neon'), true);
+    assert.equal(isGoogleOrchestratorModel('gemini-helium'), false);
     assert.equal(isGoogleOrchestratorModel('gemini-4-neon'), false);
+    assert.equal(GOOGLE_MODEL_SPECS['gemini-helium'].apiModel, 'gemini-helium');
     assert.equal(GOOGLE_MODEL_SPECS['gemini-4-neon'].apiModel, 'gemini-4-neon');
 
     globalThis.fetch = (async () =>
@@ -193,6 +202,7 @@ async function runGoogleAiEngineTests() {
 
     // 4. budgetToReasoningEffort supports xhigh on Gemini 4 Neon & Hydrogen, clamping Argon to high
     const budgetToReasoningEffort = (engine as any).budgetToReasoningEffort.bind(engine);
+    assert.equal(budgetToReasoningEffort('xhigh', 'gemini-helium'), 'xhigh');
     assert.equal(budgetToReasoningEffort('xhigh', 'gemini-4-neon'), 'xhigh');
     assert.equal(budgetToReasoningEffort('xhigh', 'gemini-4-hydrogen'), 'xhigh');
     assert.equal(budgetToReasoningEffort('xhigh', 'gemini-4-argon'), 'high');
@@ -235,6 +245,24 @@ async function runGoogleAiEngineTests() {
       },
     ];
 
+    engine.updateConfig({ selectedGoogleModel: 'orchestrator-neon-helium' });
+    const neonHeliumRes = await engine.streamChatCompletion({
+      tier: 'high',
+      thinkingBudget: 'xhigh',
+      messages: [{ role: 'user', content: 'Design and implement a new rate limiter module' }],
+      tools: dummyTools,
+      onTokenDelta: () => {},
+      onThoughtDelta: () => {},
+    });
+    assert.equal(capturedBodies.length, 2);
+    assert.equal(capturedBodies[0].model, 'gemini-4-neon');
+    assert.equal(capturedBodies[0].tools, undefined);
+    assert.equal(capturedBodies[0].reasoning_effort, 'xhigh');
+    assert.equal(capturedBodies[1].model, 'gemini-helium');
+    assert.ok(Array.isArray(capturedBodies[1].tools) && capturedBodies[1].tools.length === 1);
+    assert.equal(neonHeliumRes.content, 'Response from gemini-helium');
+
+    capturedBodies.length = 0;
     engine.updateConfig({ selectedGoogleModel: 'orchestrator-neon-hydrogen' });
     const neonOrchRes = await engine.streamChatCompletion({
       tier: 'high',

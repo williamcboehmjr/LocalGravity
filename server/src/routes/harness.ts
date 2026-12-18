@@ -78,9 +78,20 @@ export function registerHarnessRoutes(ctx: RouteContext, pkgVersion: string): vo
 
   app.post('/api/artifacts/:id/feedback', async (req, reply) => {
     const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { approved?: boolean; feedback?: string };
     const updated = artifactMgr.clearArtifactFeedback(id);
     if (!updated) return reply.code(404).send({ error: `Artifact "${id}" not found` });
-    return { ok: true, artifact: updated };
+    broadcastSync({
+      type: 'ARTIFACT_FEEDBACK',
+      payload: {
+        id: updated.id,
+        threadId: updated.threadId,
+        approved: body.approved !== false,
+        feedback: typeof body.feedback === 'string' ? body.feedback : '',
+        artifact: updated,
+      },
+    });
+    return { ok: true, approved: body.approved !== false, feedback: body.feedback || '', artifact: updated };
   });
 
   app.get('/api/mcp-outputs/:filename', async (req, reply) => {
@@ -142,9 +153,14 @@ export function registerHarnessRoutes(ctx: RouteContext, pkgVersion: string): vo
     };
   });
 
-  app.put('/api/harness/component', async (req) => {
+  app.put('/api/harness/component', async (req, reply) => {
     const body = (req.body || {}) as { root_path?: string; relative_path: string; content: string };
     const targetRoot = body.root_path && body.root_path !== '.' ? body.root_path : repoRoot;
+    const cleaned = String(body.relative_path || '').replace(/^\.localgravity[\\/]+harness[\\/]+/, '');
+    const resolvedTarget = path.resolve(targetRoot, '.localgravity', 'harness', cleaned);
+    if (fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isDirectory()) {
+      return reply.code(400).send({ error: 'Cannot save a directory as a file' });
+    }
     const components = harness.updateHarnessFile(targetRoot, body.relative_path, body.content);
     broadcastSync({
       type: 'HARNESS_UPDATED',

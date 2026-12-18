@@ -69,17 +69,17 @@ interface PromptBarProps {
 }
 
 const TIER_LABELS: Record<ModelTier, { name: string; sub: string }> = {
-  high: { name: 'Qwen4 35B-A3B', sub: 'Strata Compact + PLE-Q8 + MTP + Vision • 131K' },
-  medium: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
-  low: { name: 'Orchestrator - Qwen4 35B-A3B', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
+  high: { name: 'Qwen4 35B-A3B Unbound v1.4', sub: 'Unbound v1.4 Compact + PLE-Q8 + MTP + Vision • 131K' },
+  medium: { name: 'Orchestrator - Qwen4 Unbound v1.4', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
+  low: { name: 'Orchestrator - Qwen4 Unbound v1.4', sub: 'Think Once (Thinking ON) → Execute Fast (Thinking OFF)' },
   inkling: { name: 'Inkling 2 Mini', sub: 'Strata SQ-10 + DSpark + Vision • 100% VRAM' },
   inkling_orch: {
     name: 'Orchestrator - Inkling 2 Mini',
     sub: 'Think Fast (Thinking ON) → Execute Fast (Thinking OFF)',
   },
   senior_dev: {
-    name: 'Orchestrator - Senior Dev 14B → Qwen4',
-    sub: 'Qwen 2.5 14B (Chat/Prose) → Qwen4 35B-A3B (Code)',
+    name: 'Orchestrator - Senior Dev 14B → Qwen4 Unbound v1.4',
+    sub: 'Qwen 2.5 14B (Chat/Prose) → Qwen4 Unbound v1.4 (Code)',
   },
 };
 
@@ -189,7 +189,7 @@ export const ANTIGRAVITY_SLASH_COMMANDS: SlashCommandItem[] = [
   {
     command: '/learn',
     title: 'Persist Rule to Harness² Memory',
-    description: 'Save a lesson, correction, or engineering pattern into .localgravity/harness/memory.md',
+    description: 'Save a lesson, correction, or engineering pattern into .localgravity/harness/EXPERIENCE.md',
     badge: 'Memory',
     icon: <BookOpen className="w-3.5 h-3.5 text-pink-400 shrink-0" />,
   },
@@ -412,7 +412,18 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   };
 
   useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof text === 'string') {
+        setInput(text);
+        requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+        });
+      }
+    };
+    window.addEventListener('localgravity:prefill-prompt', onPrefill);
     return () => {
+      window.removeEventListener('localgravity:prefill-prompt', onPrefill);
       if (sttNoticeTimerRef.current) clearTimeout(sttNoticeTimerRef.current);
     };
   }, []);
@@ -524,7 +535,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       return;
     }
     if (cmd.command === '/boost') {
-      setThinkingBudget('deep');
+      setThinkingBudget(brainProvider === 'google_ai_studio' ? 'deep' : 'xhigh');
     }
 
     const cursor = textareaRef.current?.selectionStart ?? input.length;
@@ -1214,7 +1225,9 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   type="button"
                   onClick={() => {
                     setShowAttachMenu(false);
-                    setInput((prev) => (prev.endsWith('@') ? prev : `${prev}@`));
+                    setInput((prev) =>
+                      prev.endsWith('@') ? prev : prev.length === 0 || /\s$/.test(prev) ? `${prev}@` : `${prev} @`
+                    );
                     setMentionFilter('');
                     setShowMentionPopover(true);
                     setShowSlashPopover(false);
@@ -1278,7 +1291,13 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 {comfySwitchingStatus
                   ? comfySwitchingStatus
                   : comfyConfig.studioMode
-                    ? activeComfyOllamaModel
+                    ? comfyConfig.companionBrain === 'gemini_flash'
+                      ? 'Gemini 3.8 Flash'
+                      : comfyConfig.companionBrain === 'gemma4_litert'
+                        ? 'Gemma 4 E4B'
+                        : comfyConfig.companionBrain === 'strata'
+                          ? 'Qwen4 Unbound v1.4'
+                          : activeComfyOllamaModel
                     : brainProvider === 'google_ai_studio'
                       ? getGoogleModelOption(selectedGoogleModel).name
                       : TIER_LABELS[selectedTier].name}
@@ -1300,6 +1319,44 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
             {showModelMenu && (
               <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-20 sm:bottom-full sm:left-0 sm:mb-1.5 sm:w-80 bg-[#1E1E20] border border-[#2E2E32] rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5 max-h-[70vh] overflow-y-auto">
+                <div className="grid grid-cols-2 gap-1 p-1 mb-1 rounded-lg bg-[#141518] border border-[#2A2B30]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBrainProviderState({ provider: 'strata' });
+                      void fetch(`${apiBaseUrl}/api/brain/provider`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ provider: 'strata' }),
+                      }).catch(() => {});
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                      brainProvider !== 'google_ai_studio'
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40'
+                        : 'text-[#8E8E93] hover:text-[#E3E3E3]'
+                    }`}
+                  >
+                    Local GPU
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBrainProviderState({ provider: 'google_ai_studio' });
+                      void fetch(`${apiBaseUrl}/api/brain/provider`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ provider: 'google_ai_studio' }),
+                      }).catch(() => {});
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                      brainProvider === 'google_ai_studio'
+                        ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
+                        : 'text-[#8E8E93] hover:text-[#E3E3E3]'
+                    }`}
+                  >
+                    Google AI
+                  </button>
+                </div>
                 <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300/90">
                   Chat & Coding
                 </div>
@@ -1396,9 +1453,15 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             const activeGoogleLevel = isGoogle
               ? normalizeGoogleThinkingLevel(thinkingBudget, selectedGoogleModel)
               : null;
+            const localBudget: ThinkingBudget =
+              thinkingBudget === 'fast'
+                ? 'low'
+                : thinkingBudget === 'deep'
+                  ? 'xhigh'
+                  : thinkingBudget;
             const buttonLabel = isGoogle && activeGoogleLevel
               ? GOOGLE_LEVEL_LABELS[activeGoogleLevel]
-              : BUDGET_LABELS[thinkingBudget] || 'High';
+              : BUDGET_LABELS[localBudget] || 'High';
 
             return (
               <div className="relative shrink-0">
@@ -1447,13 +1510,13 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                               setShowBudgetMenu(false);
                             }}
                             className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
-                              thinkingBudget === b
+                              localBudget === b
                                 ? 'bg-[#28282C] text-[#E3E3E3]'
                                 : 'text-[#9A9A9E] hover:bg-[#242428] hover:text-[#E3E3E3]'
                             }`}
                           >
                             <span>{BUDGET_LABELS[b]}</span>
-                            {thinkingBudget === b && (
+                            {localBudget === b && (
                               <Check className="w-3.5 h-3.5 text-[#E3E3E3]" />
                             )}
                           </button>
@@ -1470,7 +1533,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           {/* Live Inference Telemetry Pill */}
           {(() => {
             const genRate = lastGenTokPerSec || tokensPerSec || 0;
-            const kvBudget = kvBudgetTokens || 131072;
+            const kvBudget = kvBudgetTokens || (brainProvider === 'google_ai_studio' ? 1048576 : 131072);
             const promptToks = lastPromptTokens || 0;
             const kvPct = kvBudget > 0 ? Math.round((promptToks / kvBudget) * 100) : 0;
             const kvWarn = kvPct >= 85;
@@ -1592,7 +1655,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               title={
                 brainProvider === 'google_ai_studio'
                   ? 'Go Live — Gemini 4 Live Voice Takeover'
-                  : 'Go Live — Local Voice Mode (Senior Dev 14B)'
+                  : 'Go Live — Local Voice-to-Voice (MiniCPM-o 4.5)'
               }
             >
               <AudioLines className="w-3.5 h-3.5" />

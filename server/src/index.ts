@@ -40,6 +40,7 @@ import { TabbyEngine, TIER_SPECS } from './tabby/tabbyEngine.js';
 import type { BrainProviderId, GoogleModelId } from './google/googleAiEngine.js';
 import { registerGeminiLiveRoutes } from './google/geminiLiveRelay.js';
 import { registerLocalLiveRoutes } from './voice/localLiveRelay.js';
+import { MiniCpmLiveWorker } from './voice/minicpmLiveWorker.js';
 import { LlamaMoESidecar } from './tabby/llamaSidecar.js';
 import { McpClientManager } from './mcp/mcpManager.js';
 import { SkillManager } from './skills/skillManager.js';
@@ -445,7 +446,9 @@ export async function createDaemonServer(options?: {
         status: 'ready',
         active_tier: tabby.getTelemetry().activeTier,
         active_model:
-          nextPublic.provider === 'google_ai_studio' ? nextPublic.activeDisplayName : 'Qwen 3.8 Flash-Next High',
+          nextPublic.provider === 'google_ai_studio'
+            ? nextPublic.activeDisplayName
+            : tabby.getTelemetry().activeModel || 'Qwen4 35B-A3B Unbound v1.4',
         tokens_per_sec: tabby.getTelemetry().tokensPerSec,
         status_text:
           nextPublic.provider === 'google_ai_studio'
@@ -461,7 +464,7 @@ export async function createDaemonServer(options?: {
   app.get('/health', async () => ({
     status: 'ok',
     version: pkgVersion,
-    engine: 'Fastify Headless Core + TabbyAPI EXL2/EXL3 + Harness²',
+    engine: 'Fastify Headless Core + Strata Engine + Harness²',
     ports,
     sqlitePragmas: db.getPragmas(),
     tabby: tabby.getTelemetry(),
@@ -527,6 +530,9 @@ export async function createDaemonServer(options?: {
   app.post('/api/gpu/lock', async (req) => {
     const { locked } = (req.body || {}) as { locked?: boolean };
     const nextLocked = Boolean(locked);
+    if (nextLocked) {
+      await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
+    }
     await tabby.setGpuLocked(nextLocked);
     broadcastSync({
       type: 'MODEL_STATE',
@@ -535,6 +541,7 @@ export async function createDaemonServer(options?: {
         active_tier: tabby.getTelemetry().activeTier,
         active_model: nextLocked ? 'gaming_locked' : 'offloaded',
         text: nextLocked ? 'Gaming Mode — GPU Locked (0 MB VRAM)' : 'GPU Standby (0 MB VRAM)',
+        status_text: nextLocked ? 'Gaming Mode — GPU Locked (0 MB VRAM)' : 'GPU Standby (0 MB VRAM)',
       },
     });
     return {
@@ -545,10 +552,17 @@ export async function createDaemonServer(options?: {
   });
 
   app.post('/api/gpu/offload', async () => {
+    await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
     await tabby.offloadGpu('manual_api_request');
     broadcastSync({
       type: 'MODEL_STATE',
-      payload: { status: 'idle', active_tier: 'high', active_model: 'offloaded', text: 'GPU Offloaded (0 MB VRAM)' },
+      payload: {
+        status: 'idle',
+        active_tier: 'high',
+        active_model: 'offloaded',
+        text: 'GPU Offloaded (0 MB VRAM)',
+        status_text: 'GPU Offloaded (0 MB VRAM)',
+      },
     });
     return { success: true, gpuState: tabby.isGpuLocked() ? 'locked' : 'standby' };
   });
@@ -559,7 +573,13 @@ export async function createDaemonServer(options?: {
     }
     broadcastSync({
       type: 'MODEL_STATE',
-      payload: { status: 'swapping', active_tier: 'high', active_model: 'waking', text: 'Waking Strata GPU Engine...' },
+      payload: {
+        status: 'swapping',
+        active_tier: 'high',
+        active_model: 'waking',
+        text: 'Waking Strata GPU Engine...',
+        status_text: 'Waking Strata GPU Engine...',
+      },
     });
     const ok = await tabby.wakeGpu();
     broadcastSync({
@@ -569,6 +589,7 @@ export async function createDaemonServer(options?: {
         active_tier: 'high',
         active_model: tabby.getTelemetry().activeModel || 'Qwen4-35B-A3B',
         text: ok ? 'GPU Active & Ready' : 'Failed to wake GPU',
+        status_text: ok ? 'GPU Active & Ready' : 'Failed to wake GPU',
       },
     });
     return { success: ok, gpuLocked: tabby.isGpuLocked(), gpuState: ok ? 'active' : 'standby' };
@@ -592,6 +613,15 @@ export async function createDaemonServer(options?: {
       await tabby.offloadGpu('mode_switch');
       await tabby.wakeGpu();
     }
+    broadcastSync({
+      type: 'TELEMETRY',
+      payload: {
+        loop_enabled: Boolean(res.loopEnabled),
+        active_tier: tabby.getTelemetry().activeTier,
+        active_model: tabby.getTelemetry().activeModel,
+        tokens_per_sec: tabby.getTelemetry().tokensPerSec,
+      },
+    });
     return { success: true, mode: wantDeep ? 'deep' : 'fast', loopEnabled: res.loopEnabled };
   });
 
@@ -608,6 +638,7 @@ export async function createDaemonServer(options?: {
         terminal.dispose();
         ComfyCompanionManager.getInstance().stopCpuServer();
         stopManagedOllamaServer();
+        await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
         await tabby.offloadGpu('restart');
         db.close();
       } catch {}
@@ -629,6 +660,7 @@ export async function createDaemonServer(options?: {
         terminal.dispose();
         ComfyCompanionManager.getInstance().stopCpuServer();
         stopManagedOllamaServer();
+        await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
         await tabby.offloadGpu('shutdown');
         db.close();
       } catch {}
@@ -970,17 +1002,25 @@ export async function createDaemonServer(options?: {
           if (payload?.client_id && threadId) {
             EdgeBridgeManager.getInstance().bindThread(threadId, String(payload.client_id));
           }
-          if (payload?.google_model) {
-            applyBrainProviderUpdate({ selectedGoogleModel: payload.google_model });
+          if (payload?.brain_provider || payload?.google_model) {
+            applyBrainProviderUpdate({
+              ...(payload?.brain_provider ? { provider: payload.brain_provider } : {}),
+              ...(payload?.google_model ? { selectedGoogleModel: payload.google_model } : {}),
+            });
           }
           const tier: ModelTier = payload.tier || 'high';
           const budget: ThinkingBudget = payload.thinking_budget || 'fast';
+          const mergedAttachments = [
+            ...(Array.isArray(payload.images) ? payload.images : []),
+            ...(Array.isArray(payload.attachments) ? payload.attachments : []),
+          ];
           void handlePromptTurn({
             threadId,
             prompt: payload.prompt,
             tier,
             thinkingBudget: budget,
-            attachments: payload.images || payload.attachments || [],
+            attachments: mergedAttachments,
+            executionPolicy: payload.execution_policy || payload.executionPolicy,
           }).catch((err) => {
             if (err?.name === 'AbortError' || err?.message?.toLowerCase().includes('abort')) return;
             console.error('[CentralBrain] Error in prompt turn:', err);
@@ -1035,7 +1075,7 @@ export async function createDaemonServer(options?: {
               id: payload.id || payload.artifactId,
               threadId: payload.session_id || payload.thread_id || targetThreadId || 'default',
               title: payload.title || payload.artifact_name || 'Artifact',
-              type: payload.type || payload.artifactType || 'report',
+              type: payload.type || payload.artifactType,
               content: payload.content,
               requestFeedback: payload.requestFeedback,
               userFacing: payload.userFacing,
@@ -1131,6 +1171,7 @@ export async function createDaemonServer(options?: {
         active_model: tabbyTel.activeModel,
         tokens_per_sec: tabbyTel.tokensPerSec,
         swap_duration_ms: tabbyTel.lastSwapDurationMs,
+        loop_enabled: Boolean(tabbyTel.loopEnabled),
         sysram_cache: tabbyTel.sysramCache,
       },
     });
@@ -1264,7 +1305,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
         console.log(`   HTTPS LAN URL     : ${activeHttps.httpsLanUrl} (Self-Signed SAN Cert)`);
       }
       console.log(`   WebSocket Sync    : ${ctx.ports.wsSyncUrl}`);
-      console.log(`   TabbyAPI Endpoint : ${ctx.ports.tabbyBaseUrl} (Q4 KV, N-gram x4)`);
+      console.log(`   Strata Endpoint   : ${ctx.ports.tabbyBaseUrl} (131K ctx, MTP/Loop)`);
       console.log(`   Client AppData    : ${getClientAppDataDir()}`);
       console.log(`   Forbidden Ports   : ${ctx.ports.forbiddenPorts.join(', ')} (Strictly Skipped)`);
       console.log('==============================================================');

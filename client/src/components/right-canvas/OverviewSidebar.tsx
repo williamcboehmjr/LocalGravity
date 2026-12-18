@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileDiff,
   File,
@@ -31,6 +31,7 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
   const {
     artifacts,
     checkpoints,
+    parsedTasks,
     setActiveTab,
     setActiveArtifactId,
     setActiveArtifactDoc,
@@ -46,6 +47,25 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
   );
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
   const [subagentsExpanded, setSubagentsExpanded] = useState(false);
   const [tasksExpanded, setTasksExpanded] = useState(false);
   const [artifactsExpanded, setArtifactsExpanded] = useState(true);
@@ -72,7 +92,7 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#16171A] border border-[#24262B] rounded-xl overflow-hidden select-none">
       {/* Top Header */}
-      <div className="flex items-center justify-between px-4 pt-3.5 pb-2 relative">
+      <div className="flex items-center justify-between px-4 pt-3.5 pb-2 relative" ref={menuRef}>
         <span className="text-[13px] font-medium text-[#9AA0A6]">Overview</span>
         <button
           type="button"
@@ -167,6 +187,22 @@ export const OverviewSidebar: React.FC<OverviewSidebarProps> = ({ onCloseDrawer 
           >
             <Terminal className="w-4 h-4 text-[#9AA0A6] shrink-0" />
             <span className="truncate">Terminal</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('tasks')}
+            className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-[#E3E3E3] hover:bg-[#202227] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <ListChecks className="w-4 h-4 text-[#9AA0A6] shrink-0" />
+              <span className="truncate">Task Checklist</span>
+            </span>
+            {parsedTasks.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-[#24262C] text-[#9AA0A6] font-mono">
+                {parsedTasks.filter((t) => t.completed).length}/{parsedTasks.length}
+              </span>
+            )}
           </button>
 
           <button

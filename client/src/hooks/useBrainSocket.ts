@@ -33,6 +33,7 @@ export interface UseBrainSocketOptions {
 export interface UseBrainSocketResult {
   wsRef: React.MutableRefObject<WebSocket | null>;
   reconnectCountdown: number;
+  reconnectTotalSeconds: number;
   reconnectAttempt: number;
   handleManualReconnect: () => void;
   timerCountdown: number;
@@ -57,8 +58,11 @@ export function useBrainSocket({
   onOpenRightDrawerRef.current = onOpenRightDrawer;
 
   const [reconnectCountdown, setReconnectCountdown] = useState<number>(0);
+  const [reconnectTotalSeconds, setReconnectTotalSeconds] = useState<number>(3);
   const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
   const [reconnectKey, setReconnectKey] = useState<number>(0);
+  const reconnectCountdownRef = useRef<number>(0);
+  const probingReconnectRef = useRef<boolean>(false);
 
   const [timerCountdown, setTimerCountdown] = useState<number>(0);
   const [timerTotal, setTimerTotal] = useState<number>(0);
@@ -195,6 +199,8 @@ export function useBrainSocket({
           setReconnectAttempt((prev) => {
             const next = prev + 1;
             const backoffSec = Math.min(8, Math.pow(2, Math.max(0, next - 1)));
+            reconnectCountdownRef.current = backoffSec;
+            setReconnectTotalSeconds(backoffSec);
             setReconnectCountdown(backoffSec);
             return next;
           });
@@ -466,7 +472,11 @@ export function useBrainSocket({
               pendingClientPrefSync = false;
               store.setComfyStudioState({ ...(payload || {}), apiUnsupported: false });
             } else if (type === 'MODEL_STATE') {
-              store.setModelState(payload.status, payload.active_model, payload.status_text);
+              store.setModelState(
+                payload.status,
+                payload.active_model,
+                payload.status_text || payload.text
+              );
               if (payload.active_tier) store.setSelectedTier(payload.active_tier);
               telemetryStore.setTelemetry({
                 activeTier: payload.active_tier,
@@ -474,6 +484,11 @@ export function useBrainSocket({
                 ...(payload.tokens_per_sec ? { tokensPerSec: payload.tokens_per_sec } : {}),
                 ...(payload.swap_duration_ms ? { lastSwapDurationMs: payload.swap_duration_ms } : {}),
                 ...(payload.sysram_cache ? { sysramCache: payload.sysram_cache } : {}),
+                ...(typeof payload.vram_used_gb === 'number' ? { vramUsedGb: payload.vram_used_gb } : {}),
+                ...(typeof payload.vram_total_gb === 'number' ? { vramTotalGb: payload.vram_total_gb } : {}),
+                ...(typeof payload.host_ram_used_gb === 'number' ? { hostRamUsedGb: payload.host_ram_used_gb } : {}),
+                ...(typeof payload.host_ram_total_gb === 'number' ? { hostRamTotalGb: payload.host_ram_total_gb } : {}),
+                ...(typeof payload.loop_enabled === 'boolean' ? { loopEnabled: payload.loop_enabled } : {}),
               });
             } else if (type === 'TURN_PHASE') {
               store.applyTurnPhase(payload);
@@ -515,6 +530,11 @@ export function useBrainSocket({
                   payload.tokens_per_sec,
                   payload.message_id
                 );
+              } else if (payload.output_tokens || payload.tokens_per_sec) {
+                store.stampAssistantMessageMeta(payload.message_id, {
+                  outputTokens: payload.output_tokens,
+                  tokensPerSec: payload.tokens_per_sec,
+                });
               }
               if (payload.is_finished) {
                 store.finalizeAssistantMessage(payload.message_id);
@@ -550,6 +570,14 @@ export function useBrainSocket({
                 }
               } else {
                 store.applyLegacyTurnEnd(payload, phase);
+                store.stampAssistantMessageMeta(payload?.message_id || payload?.messageId, {
+                  modelName: payload?.active_model,
+                  tokensPerSec:
+                    payload?.telemetry?.lastGenTokPerSec || payload?.telemetry?.tokensPerSec,
+                });
+                if (payload?.thread?.title) {
+                  store.updateThreadTitle(evtThreadId || activeThreadId, payload.thread.title);
+                }
                 if (payload?.telemetry) {
                   telemetryStore.setTelemetry({
                     tokensPerSec: payload.telemetry.tokensPerSec ?? telemetryStore.tokensPerSec,
@@ -561,6 +589,9 @@ export function useBrainSocket({
                     lastLatencyMs: payload.telemetry.lastLatencyMs,
                     kvBudgetTokens: payload.telemetry.kvBudgetTokens,
                     activeProfile: payload.telemetry.activeProfile,
+                    ...(typeof payload.telemetry.loopEnabled === 'boolean'
+                      ? { loopEnabled: payload.telemetry.loopEnabled }
+                      : {}),
                   });
                 }
               }
@@ -809,6 +840,25 @@ export function useBrainSocket({
               if (!isForActiveThread) return;
               if (!isPhaseProtocolActive()) store.setIsGenerating(true);
               setAdaptiveCotLabel(payload?.modeLabel || '');
+            } else if (type === 'THREAD_UPDATED') {
+              const t = payload?.thread;
+              if (t?.id && t?.title) {
+                store.updateThreadTitle(t.id, t.title);
+              }
+            } else if (type === 'MCP_STATE_UPDATED') {
+              if (Array.isArray(payload?.servers)) {
+                telemetryStore.setMcpServers(payload.servers);
+              }
+            } else if (type === 'SYSRAM_CACHE_UPDATED') {
+              if (payload?.sysramCache || payload?.sysram_cache) {
+                telemetryStore.setTelemetry({
+                  sysramCache: payload.sysramCache || payload.sysram_cache,
+                });
+              }
+            } else if (type === 'THREAD_MESSAGES_SYNC') {
+              if (isForActiveThread && activeThreadId) {
+                void onSelectThreadRef.current(activeThreadId);
+              }
             } else if (type === 'TELEMETRY') {
               telemetryStore.setTelemetry({
                 vramUsedGb: payload.vram_used_gb,
@@ -818,6 +868,7 @@ export function useBrainSocket({
                 hostRamTotalGb: payload.host_ram_total_gb,
                 gpuUtilization: payload.gpu_utilization_percent,
                 cpuUtilization: payload.cpu_utilization_percent,
+                ...(typeof payload.loop_enabled === 'boolean' ? { loopEnabled: payload.loop_enabled } : {}),
                 ...(payload.tokens_per_sec ? { tokensPerSec: payload.tokens_per_sec } : {}),
                 ...(payload.swap_duration_ms ? { lastSwapDurationMs: payload.swap_duration_ms } : {}),
                 ...(payload.sysram_cache ? { sysramCache: payload.sysram_cache } : {}),
@@ -833,6 +884,8 @@ export function useBrainSocket({
           setReconnectAttempt((prev) => {
             const next = prev + 1;
             const backoffSec = Math.min(8, Math.pow(2, Math.max(0, next - 1)));
+            reconnectCountdownRef.current = backoffSec;
+            setReconnectTotalSeconds(backoffSec);
             setReconnectCountdown(backoffSec);
             return next;
           });
@@ -923,6 +976,8 @@ export function useBrainSocket({
   // Consolidated exponential-backoff reconnection loop (1s -> 2s -> 4s -> 8s cap) with /health port discovery
   useEffect(() => {
     if (isConnected) {
+      reconnectCountdownRef.current = 0;
+      probingReconnectRef.current = false;
       setReconnectCountdown(0);
       setReconnectAttempt(0);
       return;
@@ -930,44 +985,53 @@ export function useBrainSocket({
     let isDisposed = false;
 
     const probeHostAndReconnect = async () => {
-      const normalizedHost = brainHost === 'localhost' ? '127.0.0.1' : brainHost;
-      const candidatePorts = [brainPort, '3390', '3391', '3392', '3393'].filter(
-        (v, i, a) => a.indexOf(v) === i
-      );
+      if (probingReconnectRef.current || isDisposed) return;
+      probingReconnectRef.current = true;
+      try {
+        const normalizedHost = brainHost === 'localhost' ? '127.0.0.1' : brainHost;
+        const candidatePorts = [brainPort, '3390', '3391', '3392', '3393'].filter(
+          (v, i, a) => a.indexOf(v) === i
+        );
 
-      for (const p of candidatePorts) {
-        if (isDisposed) return;
-        try {
-          const res = await fetch(`http://${normalizedHost}:${p}/health`, {
-            method: 'GET',
-            signal: AbortSignal.timeout(900),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data?.status === 'ok') {
-              if (p !== brainPort || normalizedHost !== brainHost) {
-                useSessionStore.getState().setBrainConnection(normalizedHost, p);
-              } else {
-                handleManualReconnect();
+        for (const p of candidatePorts) {
+          if (isDisposed) return;
+          try {
+            const res = await fetch(`http://${normalizedHost}:${p}/health`, {
+              method: 'GET',
+              signal: AbortSignal.timeout(900),
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.status === 'ok') {
+                if (p !== brainPort || normalizedHost !== brainHost) {
+                  useSessionStore.getState().setBrainConnection(normalizedHost, p);
+                } else {
+                  handleManualReconnect();
+                }
+                return;
               }
-              return;
             }
-          }
-        } catch {}
-      }
-      if (!isDisposed) {
-        handleManualReconnect();
+          } catch {}
+        }
+        if (!isDisposed) {
+          handleManualReconnect();
+        }
+      } finally {
+        probingReconnectRef.current = false;
       }
     };
 
     const timer = setInterval(() => {
-      setReconnectCountdown((curr) => {
-        if (curr <= 1) {
-          void probeHostAndReconnect();
-          return 0;
-        }
-        return curr - 1;
-      });
+      const curr = reconnectCountdownRef.current;
+      if (curr > 1) {
+        const nextVal = curr - 1;
+        reconnectCountdownRef.current = nextVal;
+        setReconnectCountdown(nextVal);
+      } else if (curr === 1) {
+        reconnectCountdownRef.current = 0;
+        setReconnectCountdown(0);
+        void probeHostAndReconnect();
+      }
     }, 1000);
 
     return () => {
@@ -979,6 +1043,7 @@ export function useBrainSocket({
   return {
     wsRef,
     reconnectCountdown,
+    reconnectTotalSeconds,
     reconnectAttempt,
     handleManualReconnect,
     timerCountdown,

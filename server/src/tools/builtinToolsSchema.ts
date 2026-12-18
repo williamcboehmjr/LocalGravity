@@ -111,11 +111,11 @@ export const BUILTIN_TOOLS_SCHEMA = [
         properties: {
           query: {
             type: 'string',
-            description: 'Model keywords or filename filter (e.g. "Qwen3.8-Flash-Next", "mmproj", "gguf")',
+            description: 'Model keywords or filename filter (e.g. "Qwen4-35B-A3B-Unbound", "mmproj", "gguf")',
           },
           repo: {
             type: 'string',
-            description: 'Optional specific Hugging Face repository to list files for (e.g. "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF")',
+            description: 'Optional specific Hugging Face repository to list files for (e.g. "nokeepai/Qwen4-35B-A3B-Unbound-Strata")',
           },
           limit: { type: 'number', description: 'Optional maximum models to return (default: 8)' },
         },

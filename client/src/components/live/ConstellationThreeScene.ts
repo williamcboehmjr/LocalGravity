@@ -70,8 +70,7 @@ interface ConstellationStarNode {
 
 interface AnimatedHairThread {
   line: THREE.Line;
-  basePoints: THREE.Vector3[];
-  curveSamples: number;
+  restPositions: Float32Array;
   phase: number;
   ampScale: number;
 }
@@ -1148,10 +1147,10 @@ export class ConstellationThreeScene {
       );
       headGroup.add(line);
       disposeFns.push(dispose);
+      const posAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
       hairThreads.push({
         line,
-        basePoints: basePts,
-        curveSamples: 28,
+        restPositions: new Float32Array(posAttr.array as Float32Array),
         phase: i * 0.85,
         ampScale: 0.6 + tier * 0.65,
       });
@@ -1630,25 +1629,31 @@ export class ConstellationThreeScene {
     const vcMat = rig.voiceCrescentLine.material as THREE.ShaderMaterial;
     vcMat.uniforms.uOpacity.value = 0.22 + voiceVal * 0.62;
 
-    // Animate undulating liquid hair ribbon streams
+    // Animate undulating liquid hair ribbon streams (zero per-frame heap allocations)
+    const speed = 1.6 + hairVal * 1.4;
+    const hairMotion = 0.5 + hairVal;
     for (const thread of rig.hairThreads) {
-      const wavePts = thread.basePoints.map((bp, idx) => {
-        if (idx === 0) return bp;
-        const wFactor = idx / 3;
-        const speed = 1.6 + hairVal * 1.4;
-        const dx = Math.sin(t * speed + thread.phase + idx * 1.1) * 0.012 * thread.ampScale * wFactor * (0.5 + hairVal);
-        const dy = Math.cos(t * speed * 0.8 + thread.phase + idx) * 0.006 * thread.ampScale * wFactor;
-        const dz = Math.sin(t * speed * 0.7 + thread.phase * 1.3 + idx) * 0.01 * wFactor;
-        return new THREE.Vector3(bp.x + dx, bp.y + dy, bp.z + dz);
-      });
-      const curve = new THREE.CatmullRomCurve3(wavePts, false, 'centripetal', 0.5);
-      const sampled = curve.getPoints(thread.curveSamples);
       const posAttr = thread.line.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      for (let i = 0; i < sampled.length; i++) {
-        arr[i * 3] = sampled[i].x;
-        arr[i * 3 + 1] = sampled[i].y;
-        arr[i * 3 + 2] = sampled[i].z;
+      const rest = thread.restPositions;
+      const vertCount = posAttr.count;
+      const denom = Math.max(1, vertCount - 1);
+      for (let i = 0; i < vertCount; i++) {
+        const wFactor = i / denom;
+        const idxNorm = wFactor * 3;
+        const off = i * 3;
+        if (i === 0) {
+          arr[off] = rest[off];
+          arr[off + 1] = rest[off + 1];
+          arr[off + 2] = rest[off + 2];
+        } else {
+          const dx = Math.sin(t * speed + thread.phase + idxNorm * 1.1) * 0.012 * thread.ampScale * wFactor * hairMotion;
+          const dy = Math.cos(t * speed * 0.8 + thread.phase + idxNorm) * 0.006 * thread.ampScale * wFactor;
+          const dz = Math.sin(t * speed * 0.7 + thread.phase * 1.3 + idxNorm) * 0.01 * wFactor;
+          arr[off] = rest[off] + dx;
+          arr[off + 1] = rest[off + 1] + dy;
+          arr[off + 2] = rest[off + 2] + dz;
+        }
       }
       posAttr.needsUpdate = true;
     }

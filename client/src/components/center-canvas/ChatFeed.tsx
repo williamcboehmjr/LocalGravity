@@ -30,6 +30,7 @@ import {
   useSessionStore,
   ToolCallItemData,
   ChatMessage,
+  FileAttachmentItem,
   GoogleModelId,
   selectIsTurnActive,
   selectStatusLabel,
@@ -476,7 +477,7 @@ function formatCompactToolLabel(item: ToolCallItemData): {
     const act = args?.action ? String(args.action) : 'inspect';
     return {
       prefix: act === 'test_vision' ? 'Tested Vision' : act === 'restart' ? 'Restarted Engine' : 'Inspected Engine',
-      target: 'Strata • Qwen4 35B-A3B (Port 8080)',
+      target: 'Strata • Qwen4 Unbound v1.4 (Port 8080)',
       isFileRow: false,
       isRead: false,
       isEdit: false,
@@ -1447,7 +1448,45 @@ interface ExtractedMediaItem {
   mediaKind: 'image' | 'video' | 'audio';
 }
 
-const MEDIA_PRODUCING_TOOLS = new Set(['comfyui', 'generate_image', 'capture_screen']);
+const MEDIA_PRODUCING_TOOLS = new Set(['comfyui', 'generate_image', 'capture_screen', 'nano_banana']);
+
+function formatDisplayModelName(
+  rawName: string | undefined,
+  brainProvider: string,
+  selectedGoogleModel: GoogleModelId,
+  activeModelName?: string
+): string {
+  const mapKnown = (name: string): string => {
+    const trimmed = name.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'qwen4-35b-a3b' || lower === 'qwen4-35b-a3b-unbound-compact') {
+      return 'Qwen4 35B-A3B Unbound v1.4';
+    }
+    if (lower === 'orchestrator-qwen4-35b-a3b') {
+      return 'Orchestrator - Qwen4 Unbound v1.4';
+    }
+    if (lower === 'inkling-2-mini-sq-10' || lower === 'inkling-2-mini') {
+      return 'Inkling 2 Mini';
+    }
+    if (lower === 'orchestrator-inkling-2-mini') {
+      return 'Orchestrator - Inkling 2 Mini';
+    }
+    if (lower === 'senior-dev-14b-qwen4') {
+      return 'Orchestrator - Senior Dev 14B → Qwen4 Unbound v1.4';
+    }
+    return trimmed;
+  };
+  if (rawName && rawName.trim()) {
+    return mapKnown(rawName);
+  }
+  if (brainProvider === 'google_ai_studio') {
+    return getGoogleModelOption(selectedGoogleModel).name;
+  }
+  if (activeModelName && activeModelName.trim()) {
+    return mapKnown(activeModelName);
+  }
+  return 'Qwen4 35B-A3B Unbound v1.4';
+}
 
 function isMediaToolCall(tc: ToolCallItemData): boolean {
   if (tc.status !== 'success') return false;
@@ -1966,6 +2005,9 @@ const AssistantMarkdownBlock: React.FC<{
 interface ChatMessageRowProps {
   msg: ChatMessage;
   retryPrompt?: string;
+  retryImages?: string[];
+  retryAttachments?: FileAttachmentItem[];
+  retryTargetMessageId?: string;
   canRewind: boolean;
   isCurrentlyGenerating: boolean;
   thoughtDone: boolean;
@@ -1984,7 +2026,13 @@ interface ChatMessageRowProps {
   onOpenFile: (href: string) => void;
   onOpenSidecar: (tab: WorkbenchTab) => void;
   onOpenInWorkbench: (tc: ToolCallItemData) => void;
-  onQuickSend?: (prompt: string) => void;
+  onQuickSend?: (prompt: string, images?: string[], attachments?: FileAttachmentItem[]) => void;
+  onRetryTurn?: (
+    prompt: string,
+    images?: string[],
+    attachments?: FileAttachmentItem[],
+    rewindToId?: string
+  ) => void;
   onCopyMessage: (msgId: string, content: string) => void;
   onBranchMessage: (msgId: string) => void;
   onRewindMessage: (msgId: string) => void;
@@ -1996,6 +2044,9 @@ interface ChatMessageRowProps {
 const ChatMessageRow = React.memo<ChatMessageRowProps>(({
   msg,
   retryPrompt,
+  retryImages,
+  retryAttachments,
+  retryTargetMessageId,
   canRewind,
   isCurrentlyGenerating,
   thoughtDone,
@@ -2015,6 +2066,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
   onOpenSidecar,
   onOpenInWorkbench,
   onQuickSend,
+  onRetryTurn,
   onCopyMessage,
   onBranchMessage,
   onRewindMessage,
@@ -2024,7 +2076,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 }) => {
   if (msg.role === 'user') {
     return (
-      <div className="w-full">
+      <div className="w-full group">
         <div className="w-full bg-[#1C1D20] border border-[#2B2C30] rounded-2xl px-4 py-2.5 text-[14px] text-[#E8EAED] space-y-2 shadow-sm">
           {/* File & Image Attachments */}
           {((msg.images && msg.images.length > 0) || (msg.attachments && msg.attachments.length > 0)) && (
@@ -2082,6 +2134,41 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
           )}
           <div className="whitespace-pre-wrap leading-[1.7]">{msg.content}</div>
         </div>
+        {msg.content && (
+          <div className="flex items-center justify-end gap-1 pt-1 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity text-[11px] text-[#80868B] select-none">
+            <button
+              type="button"
+              onClick={() => onCopyMessage(msg.id, msg.content)}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-[#1C1D20] hover:text-[#E8EAED] transition-colors cursor-pointer"
+              title="Copy prompt"
+            >
+              {isCopied ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  <span className="text-emerald-400">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('localgravity:prefill-prompt', { detail: { text: msg.content } })
+                )
+              }
+              className="flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-[#1C1D20] hover:text-[#E8EAED] transition-colors cursor-pointer"
+              title="Load into prompt bar to edit & resend"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Edit & Resend</span>
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -2293,32 +2380,40 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
       )}
 
       {/* LocalGravity Assistant Message Footer Bar */}
-      {!isCurrentlyGenerating && content && (
+      {!isCurrentlyGenerating && (content || turnError || msg.toolCalls?.length) && (
         <div className="flex items-center justify-between pt-1 text-[11.5px] text-[#6E6E73] select-none group">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onCopyMessage(msg.id, content)}
-              className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#1C1D20] text-[#80868B] hover:text-[#E8EAED] transition-colors cursor-pointer"
-              title="Copy response"
-            >
-              {isCopied ? (
-                <>
-                  <Check className="w-3 h-3 text-emerald-400" />
-                  <span className="text-emerald-400">Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3 h-3" />
-                  <span>Copy</span>
-                </>
-              )}
-            </button>
-
-            {onQuickSend && retryPrompt !== undefined && (
+            {content && (
               <button
                 type="button"
-                onClick={() => onQuickSend(retryPrompt)}
+                onClick={() => onCopyMessage(msg.id, content)}
+                className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#1C1D20] text-[#80868B] hover:text-[#E8EAED] transition-colors cursor-pointer"
+                title="Copy response"
+              >
+                {isCopied ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" />
+                    <span className="text-emerald-400">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {(onRetryTurn || onQuickSend) && retryPrompt !== undefined && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onRetryTurn) {
+                    onRetryTurn(retryPrompt, retryImages, retryAttachments, retryTargetMessageId);
+                  } else if (onQuickSend) {
+                    onQuickSend(retryPrompt, retryImages, retryAttachments);
+                  }
+                }}
                 className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#1C1D20] text-[#80868B] hover:text-[#E8EAED] transition-colors cursor-pointer"
                 title="Retry / Regenerate response"
               >
@@ -2352,12 +2447,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-[#5F6368]">
             <span className="truncate max-w-[200px] sm:max-w-none">
-              {msg.modelName ||
-                (brainProvider === 'google_ai_studio'
-                  ? getGoogleModelOption(selectedGoogleModel).name
-                  : activeModelName
-                  ? `Strata (${activeModelName})`
-                  : 'Qwen4 35B-A3B (Strata)')}
+              {formatDisplayModelName(msg.modelName, brainProvider, selectedGoogleModel, activeModelName)}
             </span>
             {Boolean(msg.outputTokens && msg.outputTokens > 0) && (
               <>
@@ -2365,11 +2455,11 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
                 <span>{msg.outputTokens} tok</span>
               </>
             )}
-            {Boolean((msg.tokensPerSec && msg.tokensPerSec > 0) || (isCurrentlyGenerating && liveTokensPerSec > 0)) && (
+            {Boolean((msg.tokensPerSec && msg.tokensPerSec > 0) || liveTokensPerSec > 0) && (
               <>
                 <span>•</span>
                 <span className="text-[#388BFD] font-semibold">
-                  {(isCurrentlyGenerating ? liveTokensPerSec : (msg.tokensPerSec || liveTokensPerSec)).toFixed(1)} tok/s
+                  {(msg.tokensPerSec || liveTokensPerSec).toFixed(1)} tok/s
                 </span>
               </>
             )}
@@ -2381,7 +2471,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 });
 
 interface ChatFeedProps {
-  onQuickSend?: (prompt: string) => void;
+  onQuickSend?: (prompt: string, images?: string[], attachments?: FileAttachmentItem[]) => void;
 }
 
 export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
@@ -2394,9 +2484,12 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
   const isThinkingFinished = useSessionStore((s) => s.isThinkingFinished);
   const activeModelName = useSessionStore((s) => s.activeModelName);
   const brainProvider = useSessionStore((s) => s.brainProvider);
+  const selectedTier = useSessionStore((s) => s.selectedTier);
   const selectedGoogleModel = useSessionStore((s) => s.selectedGoogleModel);
+  const comfyConfig = useSessionStore((s) => s.comfyConfig);
   const branchFromMessage = useSessionStore((s) => s.branchFromMessage);
   const rewindToMessage = useSessionStore((s) => s.rewindToMessage);
+  const checkpoints = useArtifactStore((s) => s.checkpoints);
   const activeTurn = useSessionStore((s) => s.activeTurn);
   const turnActive = useSessionStore(selectIsTurnActive);
   const turnStatusLabel = useSessionStore(selectStatusLabel);
@@ -2766,10 +2859,40 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                     <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
                     <code className="text-[#8AB4F8]">/</code>.
                   </>
+                ) : comfyConfig?.studioMode ? (
+                  <>
+                    Powered by{' '}
+                    <strong className="text-[#E8EAED]">
+                      ComfyUI Studio • {comfyConfig.ollamaModel || 'Co-Resident Companion'}
+                    </strong>{' '}
+                    ({comfyConfig.defaultWorkflow || 'Moss Image.json'}). Reference context with{' '}
+                    <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
+                    <code className="text-[#8AB4F8]">/</code>.
+                  </>
+                ) : selectedTier === 'inkling' || selectedTier === 'inkling_orch' ? (
+                  <>
+                    Powered by <strong className="text-[#E8EAED]">Strata • Inkling 2 Mini</strong>{' '}
+                    (SQ-10 + DSpark + Vision • 100% VRAM). Reference context with{' '}
+                    <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
+                    <code className="text-[#8AB4F8]">/</code>.
+                  </>
+                ) : selectedTier === 'senior_dev' ? (
+                  <>
+                    Powered by{' '}
+                    <strong className="text-[#E8EAED]">
+                      Senior Dev 14B → Qwen4 Unbound v1.4
+                    </strong>{' '}
+                    (Ollama Prose + Strata Coding • 131K). Reference context with{' '}
+                    <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
+                    <code className="text-[#8AB4F8]">/</code>.
+                  </>
                 ) : (
                   <>
-                    Powered by <strong className="text-[#E8EAED]">Strata • Qwen4 35B-A3B</strong>{' '}
-                    (Compact + PLE-Q8 + MTP • 131K). Reference context with{' '}
+                    Powered by{' '}
+                    <strong className="text-[#E8EAED]">
+                      Strata • Qwen4 35B-A3B Unbound v1.4
+                    </strong>{' '}
+                    (Compact + PLE-Q8 + MTP + Vision • 131K). Reference context with{' '}
                     <code className="text-[#8AB4F8]">@</code> or trigger workflows with{' '}
                     <code className="text-[#8AB4F8]">/</code>.
                   </>
@@ -2827,7 +2950,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                   <button
                     type="button"
                     onClick={() =>
-                      onQuickSend('/vision Run inspect_models with test_vision and verify Strata Qwen4 35B-A3B vision status')
+                      onQuickSend('/vision Run inspect_models with test_vision and verify Strata Qwen4 35B-A3B Unbound v1.4 vision status')
                     }
                     className="p-3 rounded-xl bg-[#17181B] hover:bg-[#1F2024] border border-[#282A2F] hover:border-[#3A3D45] transition-all cursor-pointer group space-y-1"
                   >
@@ -2836,7 +2959,7 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
                       <span>/vision Test Strata Vision</span>
                     </div>
                     <p className="text-[11px] text-[#6E6E73] leading-snug">
-                      Verify live multimodal vision on Strata port 8080 with Qwen4 35B-A3B
+                      Verify live multimodal vision on Strata port 8080 with Qwen4 Unbound v1.4
                     </p>
                   </button>
                 )}
@@ -2879,17 +3002,31 @@ export const ChatFeed: React.FC<ChatFeedProps> = ({ onQuickSend }) => {
           const thoughtDone = isCurrentlyGenerating
             ? (activeTurn?.thinkingFinished ?? isThinkingFinished)
             : true;
-          const retryPrompt =
-            onQuickSend && index > 0 && messages[index - 1]?.role === 'user'
-              ? messages[index - 1].content
-              : undefined;
+          const prevUser =
+            index > 0 && messages[index - 1]?.role === 'user' ? messages[index - 1] : undefined;
+          const retryPrompt = onQuickSend && prevUser ? prevUser.content : undefined;
+          const retryTargetMessageId = index >= 2 ? messages[index - 2]?.id : undefined;
+          const hasMsgCheckpoints = checkpoints.some((cp) => cp.message_id === msg.id);
 
           return (
             <ChatMessageRow
               key={msg.id}
               msg={msg}
               retryPrompt={retryPrompt}
-              canRewind={index < messages.length - 1}
+              retryImages={prevUser?.images}
+              retryAttachments={prevUser?.attachments}
+              retryTargetMessageId={retryTargetMessageId}
+              canRewind={index < messages.length - 1 || hasMsgCheckpoints}
+              onRetryTurn={
+                onQuickSend
+                  ? async (prompt, imgs, atts, rewindToId) => {
+                      if (rewindToId) {
+                        await rewindToMessage(rewindToId).catch(() => false);
+                      }
+                      onQuickSend(prompt, imgs, atts);
+                    }
+                  : undefined
+              }
               isCurrentlyGenerating={isCurrentlyGenerating}
               thoughtDone={thoughtDone}
               streamingThought={isCurrentlyGenerating ? currentStreamingThought : ''}

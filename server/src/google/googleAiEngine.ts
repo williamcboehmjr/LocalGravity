@@ -14,15 +14,17 @@ import {
 export type BrainProviderId = 'strata' | 'google_ai_studio';
 
 export type GoogleOrchestratorPlanner = 'neon' | 'carbon' | 'argon';
-export type GoogleOrchestratorExecutor = 'hydrogen' | 'neon';
-export type GooglePlannerChoice = 'neon' | 'carbon' | 'argon' | 'hydrogen';
+export type GoogleOrchestratorExecutor = 'hydrogen' | 'neon' | 'helium';
+export type GooglePlannerChoice = 'neon' | 'carbon' | 'argon' | 'hydrogen' | 'helium';
 
 export type GoogleModelId =
+  | 'orchestrator-neon-helium'
   | 'orchestrator-neon-hydrogen'
   | 'orchestrator-carbon-neon'
   | 'orchestrator-argon-hydrogen'
   | 'orchestrator-carbon-hydrogen'
   | 'gemini-4-neon'
+  | 'gemini-helium'
   | 'gemini-4-hydrogen'
   | 'gemini-4-carbon'
   | 'gemini-4-argon'
@@ -31,6 +33,7 @@ export type GoogleModelId =
 export function isGoogleOrchestratorModel(id?: string | null): boolean {
   return (
     id === 'orchestrator' ||
+    id === 'orchestrator-neon-helium' ||
     id === 'orchestrator-neon-hydrogen' ||
     id === 'orchestrator-carbon-neon' ||
     id === 'orchestrator-argon-hydrogen' ||
@@ -49,6 +52,15 @@ export interface GoogleModelSpec {
 }
 
 export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
+  'orchestrator-neon-helium': {
+    id: 'orchestrator-neon-helium',
+    displayName: 'Orchestrator (Neon → Helium)',
+    shortLabel: 'Orch: Neon → He',
+    subtitle: 'Decisions API → Gemini 4 Neon Plan → Gemini Helium Execute',
+    apiModel: 'gemini-decision-1',
+    fallbackApiModels: ['gemini-4-neon', 'gemini-helium'],
+    role: 'orchestrator',
+  },
   'orchestrator-neon-hydrogen': {
     id: 'orchestrator-neon-hydrogen',
     displayName: 'Orchestrator (Neon → Hydrogen)',
@@ -93,6 +105,15 @@ export const GOOGLE_MODEL_SPECS: Record<GoogleModelId, GoogleModelSpec> = {
     apiModel: 'gemini-4-neon',
     fallbackApiModels: ['gemini-4-neon-preview', 'gemini-4-argon', 'gemini-4-hydrogen'],
     role: 'planner',
+  },
+  'gemini-helium': {
+    id: 'gemini-helium',
+    displayName: 'Gemini Helium',
+    shortLabel: 'Helium',
+    subtitle: 'High-Efficiency Coding & Subagent Execution (1M • minimal..xhigh)',
+    apiModel: 'gemini-helium',
+    fallbackApiModels: ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+    role: 'execution',
   },
   'gemini-4-hydrogen': {
     id: 'gemini-4-hydrogen',
@@ -170,11 +191,13 @@ export interface OrchestratorDecision {
 }
 
 const VALID_GOOGLE_MODELS = new Set<GoogleModelId>([
+  'orchestrator-neon-helium',
   'orchestrator-neon-hydrogen',
   'orchestrator-carbon-neon',
   'orchestrator-argon-hydrogen',
   'orchestrator-carbon-hydrogen',
   'gemini-4-neon',
+  'gemini-helium',
   'gemini-4-hydrogen',
   'gemini-4-carbon',
   'gemini-4-argon',
@@ -188,11 +211,14 @@ export function normalizeGoogleModelId(raw?: string | null): GoogleModelId {
   const lower = String(raw || '').toLowerCase().trim();
   if (lower === 'orchestrator') return 'orchestrator-argon-hydrogen';
   if (lower.includes('orchestrator')) {
+    if (lower.includes('neon') && lower.includes('helium')) return 'orchestrator-neon-helium';
+    if (lower.includes('neon') && lower.includes('hydrogen')) return 'orchestrator-neon-hydrogen';
     if (lower.includes('carbon') && lower.includes('neon')) return 'orchestrator-carbon-neon';
-    if (lower.includes('neon')) return 'orchestrator-neon-hydrogen';
+    if (lower.includes('neon')) return 'orchestrator-neon-helium';
     if (lower.includes('carbon')) return 'orchestrator-carbon-hydrogen';
     return 'orchestrator-argon-hydrogen';
   }
+  if (lower.includes('helium')) return 'gemini-helium';
   if (lower.includes('neon')) return 'gemini-4-neon';
   if (lower.includes('carbon')) return 'gemini-4-carbon';
   if (lower.includes('argon')) return 'gemini-4-argon';
@@ -346,6 +372,7 @@ export class GoogleAiEngine {
   }
 
   private formatGemini4Label(name: GooglePlannerChoice): string {
+    if (name === 'helium') return 'Gemini Helium';
     return `Gemini 4 ${name.charAt(0).toUpperCase() + name.slice(1)}`;
   }
 
@@ -649,7 +676,9 @@ export class GoogleAiEngine {
     modelId: GoogleModelId
   ): 'low' | 'medium' | 'high' | 'xhigh' {
     if (budget === 'xhigh') {
-      return modelId === 'gemini-4-hydrogen' || modelId === 'gemini-4-neon' ? 'xhigh' : 'high';
+      return modelId === 'gemini-helium' || modelId === 'gemini-4-hydrogen' || modelId === 'gemini-4-neon'
+        ? 'xhigh'
+        : 'high';
     }
     if (budget === 'high' || budget === 'deep') return 'high';
     if (budget === 'medium') return 'medium';
@@ -695,6 +724,14 @@ export class GoogleAiEngine {
     modeLabel: string;
   } {
     switch (selectedModel) {
+      case 'orchestrator-neon-helium':
+        return {
+          planner: 'neon',
+          plannerModelId: 'gemini-4-neon',
+          executor: 'helium',
+          executorModelId: 'gemini-helium',
+          modeLabel: 'Neon → Helium',
+        };
       case 'orchestrator-neon-hydrogen':
         return {
           planner: 'neon',
@@ -910,7 +947,7 @@ export class GoogleAiEngine {
         content:
           `[ORCHESTRATOR PLANNING PHASE — ${plannerLabel.toUpperCase()}]:\n` +
           `Analyze the user's request and context above, and write a concise, concrete, numbered execution plan for ${executorLabel} to execute. ` +
-          `Specify exact files, commands, tools, checks, and edge cases. Do NOT ask the user questions unless impossible to proceed; produce the plan directly so ${this.formatGemini4Label(orchConfig.executor).replace('Gemini 4 ', '')} can execute immediately.`,
+          `Specify exact files, commands, tools, checks, and edge cases. Do NOT ask the user questions unless impossible to proceed; produce the plan directly so ${this.formatGemini4Label(orchConfig.executor).replace(/^Gemini (?:4 )?/, '')} can execute immediately.`,
       },
     ];
 

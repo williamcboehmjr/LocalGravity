@@ -93,10 +93,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     latency?: number;
   }>({ status: 'idle' });
 
-  const [highModel, setHighModel] = useState(
-    'Qwen4-35B-A3B-Compact (Strata + PLE-Q8 + MTP + Vision • 131K)'
-  );
-  const [ramdiskPath, setRamdiskPath] = useState('R:\\models');
   const [liveModePref, setLiveModePref] = useState<string>(
     () => localStorage.getItem('lg_live_mode') || 'grill_me'
   );
@@ -105,6 +101,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   );
   const [liveVoicePref, setLiveVoicePref] = useState<string>(
     () => localStorage.getItem('lg_live_voice') || 'Aoede'
+  );
+  const [localLiveVoicePref, setLocalLiveVoicePref] = useState<string>(
+    () => localStorage.getItem('lg_local_live_voice') || 'female'
   );
   const [sttProviderPref, setSttProviderPref] = useState<string>(
     () => localStorage.getItem('lg_stt_provider') || 'auto'
@@ -116,7 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     () => localStorage.getItem('lg_whisper_model') || 'whisper-1'
   );
 
-  const [currentAppVersion, setCurrentAppVersion] = useState<string>('2.3.39');
+  const [currentAppVersion, setCurrentAppVersion] = useState<string>('2.3.40');
   const [updateStatus, setUpdateStatus] = useState<
     'idle' | 'checking' | 'found' | 'up-to-date' | 'downloading' | 'error'
   >('idle');
@@ -693,20 +692,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     <div>
                       <h3 className="text-[13.5px] font-medium text-[#F4F4F5]">Local GPU (Strata)</h3>
                       <p className="text-[12px] text-[#8E8E93] mt-0.5">
-                        Primary local model identifier and fast RAMDisk cache directory.
+                        Active local Strata model profile and speculative/looped execution mode.
                       </p>
                     </div>
                     <div className="bg-[#17181C] border border-[#24262B] rounded-xl p-4 space-y-3.5">
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[#D4D4D8]">
-                          Primary Model
+                          Primary Model Profile
                         </label>
-                        <input
-                          type="text"
-                          value={highModel}
-                          onChange={(e) => setHighModel(e.target.value)}
-                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[13px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60"
-                        />
+                        <div className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] font-mono text-[#E4E4E7] flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            Qwen4-35B-A3B-Unbound v1.4 (Compact + PLE-Q8 + MTP + Vision • 131K)
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                            Strata :8080
+                          </span>
+                        </div>
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[#D4D4D8]">
@@ -726,6 +727,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                                   body: JSON.stringify({ mode: 'fast' }),
                                 });
                                 const d = await res.json();
+                                if (d.success) {
+                                  useTelemetryStore.getState().setTelemetry({ loopEnabled: Boolean(d.loopEnabled) });
+                                }
                                 setProviderStatusMsg(d.success ? 'Qwen4 set to Fast (MTP) mode' : d.error || 'Mode switch failed');
                               } catch {
                                 setProviderStatusMsg('Failed to contact Central Brain');
@@ -755,6 +759,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                                   body: JSON.stringify({ mode: 'deep' }),
                                 });
                                 const d = await res.json();
+                                if (d.success) {
+                                  useTelemetryStore.getState().setTelemetry({ loopEnabled: Boolean(d.loopEnabled) });
+                                }
                                 setProviderStatusMsg(d.success ? 'Qwen4 set to Deep (Loop 2-Pass) mode' : d.error || 'Mode switch failed');
                               } catch {
                                 setProviderStatusMsg('Failed to contact Central Brain');
@@ -776,14 +783,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
 
                       <div className="space-y-1.5">
                         <label className="block text-[12px] font-medium text-[#D4D4D8]">
-                          Model Cache Path (RAMDisk)
+                          Runtime &amp; Cache Location
                         </label>
-                        <input
-                          type="text"
-                          value={ramdiskPath}
-                          onChange={(e) => setRamdiskPath(e.target.value)}
-                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[13px] font-mono text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60"
-                        />
+                        <div className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12px] font-mono text-[#A1A1AA]">
+                          Managed by Central Brain (LOCALGRAVITY_STRATA_DIR / %LOCALAPPDATA%\Strata)
+                        </div>
                       </div>
                     </div>
                   </section>
@@ -816,7 +820,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                           <option value="gemini_flash">Gemini 3.8 Flash (0 MB GPU)</option>
                           <option value="cpu_lightweight">Local CPU Companion (0 MB GPU)</option>
                           <option value="gemma4_litert">Gemma 4 E4B (LiteRT-LM)</option>
-                          <option value="strata">Strata (Qwen4 35B-A3B)</option>
+                          <option value="strata">Strata (Qwen4 Unbound v1.4)</option>
                         </select>
                       </div>
                       <div className="space-y-1.5">
@@ -863,9 +867,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
 
                 <section className="space-y-3">
                   <div>
-                    <h3 className="text-[13.5px] font-medium text-[#F4F4F5]">Voice, Gemini Live & Transcription</h3>
+                    <h3 className="text-[13.5px] font-medium text-[#F4F4F5]">
+                      {brainProvider === 'google_ai_studio'
+                        ? 'Voice, Gemini Live & Transcription'
+                        : 'Voice, Local Live (MiniCPM-o 4.5) & Transcription'}
+                    </h3>
                     <p className="text-[12px] text-[#8E8E93] mt-0.5">
-                      Configure full-app Go Live (/grill-me Architect) and Talk-to-Text (Gemini 3.5 Transcribe or Local Whisper).
+                      {brainProvider === 'google_ai_studio'
+                        ? 'Configure full-app Go Live (/grill-me Architect) and Talk-to-Text (Gemini 3.5 Transcribe or Local Whisper).'
+                        : 'Configure unified Local Live voice-to-voice (MiniCPM-o 4.5) and Talk-to-Text (Local Whisper).'}
                     </p>
                   </div>
                   <div className="bg-[#17181C] border border-[#24262B] rounded-xl p-4 space-y-3.5">
@@ -886,43 +896,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                           <option value="general">General Voice Assistant</option>
                         </select>
                       </div>
-                      <div className="space-y-1.5">
-                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
-                          Gemini Live Model
-                        </label>
-                        <select
-                          value={liveModelPref}
-                          onChange={(e) => {
-                            setLiveModelPref(e.target.value);
-                            localStorage.setItem('lg_live_model', e.target.value);
-                          }}
-                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
-                        >
-                          <option value="gemini-4-live">Gemini 4 Live (Primary)</option>
-                          <option value="gemini-3.8-live">Gemini 3.8 Live</option>
-                          <option value="gemini-3.8-live-extended-thinking">Gemini 3.8 Live Thinking</option>
-                        </select>
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="block text-[12px] font-medium text-[#D4D4D8]">
-                          Live Voice
-                        </label>
-                        <select
-                          value={liveVoicePref}
-                          onChange={(e) => {
-                            setLiveVoicePref(e.target.value);
-                            localStorage.setItem('lg_live_voice', e.target.value);
-                          }}
-                          className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
-                        >
-                          <option value="Aoede">Aoede</option>
-                          <option value="Puck">Puck</option>
-                          <option value="Charon">Charon</option>
-                          <option value="Kore">Kore</option>
-                          <option value="Fenrir">Fenrir</option>
-                          <option value="Zephyr">Zephyr</option>
-                        </select>
-                      </div>
+                      {brainProvider === 'google_ai_studio' ? (
+                        <>
+                          <div className="space-y-1.5">
+                            <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                              Gemini Live Model
+                            </label>
+                            <select
+                              value={liveModelPref}
+                              onChange={(e) => {
+                                setLiveModelPref(e.target.value);
+                                localStorage.setItem('lg_live_model', e.target.value);
+                              }}
+                              className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                            >
+                              <option value="gemini-4-live">Gemini 4 Live (Primary)</option>
+                              <option value="gemini-3.8-live">Gemini 3.8 Live</option>
+                              <option value="gemini-3.8-live-extended-thinking">Gemini 3.8 Live Thinking</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                              Live Voice
+                            </label>
+                            <select
+                              value={liveVoicePref}
+                              onChange={(e) => {
+                                setLiveVoicePref(e.target.value);
+                                localStorage.setItem('lg_live_voice', e.target.value);
+                              }}
+                              className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                            >
+                              <option value="Aoede">Aoede</option>
+                              <option value="Puck">Puck</option>
+                              <option value="Charon">Charon</option>
+                              <option value="Kore">Kore</option>
+                              <option value="Fenrir">Fenrir</option>
+                              <option value="Zephyr">Zephyr</option>
+                            </select>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="space-y-1.5">
+                            <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                              Local Live Model
+                            </label>
+                            <div className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] font-mono text-emerald-300 truncate">
+                              MiniCPM-o 4.5 (Unified V2V)
+                            </div>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="block text-[12px] font-medium text-[#D4D4D8]">
+                              Voice Reference
+                            </label>
+                            <select
+                              value={localLiveVoicePref}
+                              onChange={(e) => {
+                                const val = e.target.value === 'male' ? 'male' : 'female';
+                                setLocalLiveVoicePref(val);
+                                localStorage.setItem('lg_local_live_voice', val);
+                                localStorage.setItem('lg_local_live_gender', val);
+                              }}
+                              className="w-full bg-[#0F1013] border border-[#272A31] rounded-lg px-3 py-2 text-[12.5px] text-[#F4F4F5] outline-none focus:border-[#8AB4F8]/60 cursor-pointer"
+                            >
+                              <option value="female">Female (Assistant)</option>
+                              <option value="male">Male (Senior Dev)</option>
+                            </select>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#22242A]">
@@ -1299,7 +1342,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (inputHost !== brainHost || inputPort !== brainPort) {
+                setBrainConnection(inputHost, inputPort);
+              }
+              onClose();
+            }}
             className="ml-auto px-4 py-1.5 rounded-lg border border-[#2A2D35] bg-[#1C1E24] hover:bg-[#252830] text-[12.5px] font-medium text-[#E4E4E7] transition-colors cursor-pointer"
           >
             Done

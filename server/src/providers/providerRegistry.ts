@@ -88,6 +88,7 @@ const DEFAULT_PROFILES: ProviderProfile[] = [
     defaultModel: 'gemini-2.5-flash',
     models: [
       'gemini-4-neon',
+      'gemini-helium',
       'gemini-4-hydrogen',
       'gemini-4-carbon',
       'gemini-4-argon',

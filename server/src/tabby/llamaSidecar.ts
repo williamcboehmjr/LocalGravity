@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { getPathsConfig } from '../core/pathsConfig.js';
 import { unloadAllOllamaModels } from '../tools/handlers/comfyui/ollamaClient.js';
+import { MiniCpmLiveWorker } from '../voice/minicpmLiveWorker.js';
 
 export type GpuEngineState = 'active' | 'standby' | 'waking';
 export type StrataProfileId = 'qwen4-35b-a3b' | 'swift-1.5-iq2_xs' | 'qwen36-ud-q4_k_xl' | 'inkling-2-mini-sq-10';
@@ -95,7 +96,7 @@ export class LlamaMoESidecar {
     this.port = config?.port || 8080;
     this.modelPath =
       config?.modelPath ||
-      'E:\\Github\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Balanced.strata';
+      'E:\\Github\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Unbound-Compact.strata';
     this.startupTimeoutMs = config?.startupTimeoutMs ?? 120_000;
     this.pollIntervalMs = config?.pollIntervalMs ?? 500;
     this.offloadPollIntervalMs = config?.offloadPollIntervalMs ?? 400;
@@ -385,6 +386,7 @@ export class LlamaMoESidecar {
       });
     } catch {}
     await this.deps.unloadAllOllamaModels().catch(() => {});
+    await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
 
     if (wakeSignal.aborted) {
       this.state = 'standby';

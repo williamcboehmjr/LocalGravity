@@ -104,10 +104,27 @@ export const LiveArtifactStage: React.FC<LiveArtifactStageProps> = ({
   const active =
     artifacts.find((a) => a.id === activeId) || artifacts[0] || null;
   const resolvedUrl = resolveArtifactUrl(active?.url, apiBaseUrl);
-  const showImageEditor =
-    active?.kind === 'image' &&
-    Boolean(resolvedUrl) &&
-    (isEditing || Boolean(active.layers && active.layers.length > 0));
+  const prevLayersCountRef = useRef<{ id: string | null; count: number }>({
+    id: null,
+    count: 0,
+  });
+
+  useEffect(() => {
+    const id = active?.id || null;
+    const count = active?.layers?.length || 0;
+    const prev = prevLayersCountRef.current;
+    if (id !== prev.id) {
+      prevLayersCountRef.current = { id, count };
+      if (count > 0) setIsEditing(true);
+    } else if (prev.count === 0 && count > 0) {
+      prevLayersCountRef.current = { id, count };
+      setIsEditing(true);
+    } else {
+      prevLayersCountRef.current = { id, count };
+    }
+  }, [active?.id, active?.layers?.length]);
+
+  const showImageEditor = active?.kind === 'image' && Boolean(resolvedUrl) && isEditing;
 
   const handleCopy = async () => {
     const payload = active?.content || active?.svgContent || resolvedUrl || '';

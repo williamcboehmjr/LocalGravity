@@ -54,8 +54,8 @@ const COMPANION_OPTIONS: Array<{
   },
   {
     id: 'strata',
-    label: 'Strata (Swift 1.5)',
-    desc: 'Heavy 64 GB MoE • Requires GPU offload & reload per turn',
+    label: 'Strata (Qwen4 Unbound v1.4)',
+    desc: 'Unbound v1.4 Compact + PLE-Q8 • Requires GPU offload & reload per turn',
     vramBadge: 'Full Swap',
   },
 ];
@@ -70,6 +70,7 @@ function shortWorkflowLabel(wf: string): string {
   if (lower.includes('h3')) return 'H3 Image';
   if (lower.includes('qwen')) return 'Qwen Edit';
   if (lower === 'gemini_image') return 'Nano Banana';
+  if (lower === 'gemini_video') return 'Omni Video';
   return wf.replace(/\.json$/i, '').slice(0, 14);
 }
 
@@ -99,6 +100,25 @@ export const ComfyStudioPopover: React.FC<ComfyStudioPopoverProps> = ({ onCloseO
   const [pullingModel, setPullingModel] = useState<string | null>(null);
   const [pullError, setPullError] = useState<string | null>(null);
   const fetchedOnceRef = useRef(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -131,7 +151,9 @@ export const ComfyStudioPopover: React.FC<ComfyStudioPopoverProps> = ({ onCloseO
     { id: 'krea', label: 'Krea 2 Spice Turbo', workflow: 'Famegrid Krea 2 Spice V2 - Simplified.json', speedHint: 'Very Fast (8 steps)', vramHint: '13 GB UNET', stepsHint: '8 steps', kind: 'comfyui' as const },
     { id: 'h3', label: 'MiniMax H3 Image', workflow: 'H3 Image Easy Workflow.json', speedHint: 'Heavy (~131s cold)', vramHint: '19.5 GB UNET', stepsHint: '6 steps', kind: 'comfyui' as const },
     { id: 'qwen', label: 'Qwen 2.1 Image Edit', workflow: 'Qwen 2.1 Image Edit.json', speedHint: 'Edit (25 steps)', vramHint: 'INT8 + FP8', stepsHint: '25 steps', kind: 'comfyui' as const },
-    { id: 'gemini_image', label: 'Gemini Nano Banana 2.1', workflow: 'gemini_image', speedHint: 'Cloud (~5s)', vramHint: '0 VRAM', stepsHint: 'Cloud', kind: 'cloud' as const },
+    { id: 'h3-video', label: 'MiniMax H3 Video', workflow: 'MiniMax H3.json', speedHint: 'Video + Audio (~15m)', vramHint: '19.5 GB UNET + VAE', stepsHint: '20 steps', kind: 'comfyui' as const },
+    { id: 'gemini_image', label: 'Nano Banana 3 (Gemini Image)', workflow: 'gemini_image', speedHint: 'Cloud (~5s)', vramHint: '0 VRAM', stepsHint: 'Cloud', kind: 'cloud' as const },
+    { id: 'gemini_video', label: 'Gemini Omni 1.2 Flash (Video)', workflow: 'gemini_video', speedHint: 'Cloud Video', vramHint: '0 VRAM', stepsHint: 'Cloud', kind: 'cloud' as const },
   ];
 
   const handleFreeVram = async () => {
@@ -167,7 +189,7 @@ export const ComfyStudioPopover: React.FC<ComfyStudioPopoverProps> = ({ onCloseO
   const loadedOllama = comfyCapabilities?.ollamaLoadedModels || [];
 
   return (
-    <div className="relative shrink-0">
+    <div className="relative shrink-0" ref={popoverRef}>
       <button
         type="button"
         onClick={() => {
@@ -435,7 +457,7 @@ export const ComfyStudioPopover: React.FC<ComfyStudioPopoverProps> = ({ onCloseO
                   </select>
                 ) : (
                   <div className="text-[10px] text-[#6E6E73] italic">
-                    Tip: drop any 3B-4B Q4_K_M .gguf into E:\Github\Models\fast-companion\
+                    Tip: drop any 3B-4B Q4_K_M .gguf into your configured local models folder (`fast-companion/`)
                   </div>
                 )}
               </div>

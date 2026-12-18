@@ -5,11 +5,13 @@ import { createComfySlice, type ComfySlice } from './slices/comfySlice';
 
 export type BrainProviderId = 'strata' | 'google_ai_studio';
 export type GoogleModelId =
+  | 'orchestrator-neon-helium'
   | 'orchestrator-neon-hydrogen'
   | 'orchestrator-carbon-neon'
   | 'orchestrator-argon-hydrogen'
   | 'orchestrator-carbon-hydrogen'
   | 'gemini-4-neon'
+  | 'gemini-helium'
   | 'gemini-4-hydrogen'
   | 'gemini-4-carbon'
   | 'gemini-4-argon'
@@ -17,6 +19,7 @@ export type GoogleModelId =
 
 export const isGoogleOrchestratorModel = (id?: string | null): boolean =>
   id === 'orchestrator' ||
+  id === 'orchestrator-neon-helium' ||
   id === 'orchestrator-neon-hydrogen' ||
   id === 'orchestrator-carbon-neon' ||
   id === 'orchestrator-argon-hydrogen' ||
@@ -30,6 +33,12 @@ export interface GoogleModelOption {
 }
 
 export const GOOGLE_MODEL_OPTIONS: GoogleModelOption[] = [
+  {
+    id: 'orchestrator-neon-helium',
+    name: 'Orchestrator (Neon → Helium)',
+    shortName: 'Orch: Neon → He',
+    sub: 'Decisions API → Neon Plan → Helium Execute',
+  },
   {
     id: 'orchestrator-neon-hydrogen',
     name: 'Orchestrator (Neon → Hydrogen)',
@@ -59,6 +68,12 @@ export const GOOGLE_MODEL_OPTIONS: GoogleModelOption[] = [
     name: 'Gemini 4 Neon',
     shortName: 'Neon',
     sub: 'High-Efficiency Frontier Coding & Reasoning (1M)',
+  },
+  {
+    id: 'gemini-helium',
+    name: 'Gemini Helium',
+    shortName: 'Helium',
+    sub: 'High-Efficiency Coding & Subagent Execution (1M)',
   },
   {
     id: 'gemini-4-hydrogen',
@@ -399,6 +414,12 @@ interface SessionState extends ComfySlice {
     meta?: { id?: string; toolName?: string; argumentsJson?: string; durationMs?: number; exitCode?: number | null; appendOutput?: boolean; messageId?: string }
   ) => void;
   finalizeAssistantMessage: (messageId?: string) => void;
+  stampAssistantMessageMeta: (
+    messageId: string | undefined,
+    meta: { modelName?: string; tokensPerSec?: number; outputTokens?: number }
+  ) => void;
+  updateThreadTitle: (threadId: string, title: string) => void;
+  pushThreadHistory: (threadId: string) => void;
   commitAssistantStepNote: (note: string, committedContent?: string, messageId?: string) => void;
   applyFinalContent: (content: string, messageId?: string) => void;
   reconcileAssistantId: (serverMessageId?: string) => void;
@@ -507,6 +528,16 @@ export const getSavedLastLocation = (): { projectId: string | null; threadId: st
   }
 };
 
+const getInitialExecutionPolicy = (): 'always_proceed' | 'request_review' => {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = localStorage.getItem('lg_execution_policy');
+      if (saved === 'request_review' || saved === 'always_proceed') return saved;
+    } catch {}
+  }
+  return 'always_proceed';
+};
+
 const getInitialBrainSettings = () => {
   if (typeof window !== 'undefined') {
     // If loaded from the Central Brain web server directly, match its host and port
@@ -557,10 +588,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   googleHasApiKey: false,
   googleMaskedApiKey: '',
   selectedTier: 'high',
-  thinkingBudget: 'fast',
-  executionPolicy: 'always_proceed',
+  thinkingBudget: 'high',
+  executionPolicy: getInitialExecutionPolicy(),
   modelStatus: 'ready',
-  modelStatusText: 'Strata Ready (Qwen4 35B-A3B • Balanced + PLE-Q8 + MTP)',
+  modelStatusText: 'Strata Ready (Qwen4 35B-A3B Unbound v1.4 • Compact + PLE-Q8 + MTP)',
   activeModelName: 'qwen4-35b-a3b',
   messages: [],
   messageQueue: [],
@@ -774,6 +805,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           thoughtElapsedMs: m.thinking_duration_ms || 0,
           thoughtTokenCount: m.thinking_tokens || 0,
           outputTokens: m.output_tokens || 0,
+          modelName: m.model_name ? String(m.model_name) : undefined,
+          tokensPerSec:
+            typeof m.tokens_per_sec === 'number' && m.tokens_per_sec > 0
+              ? m.tokens_per_sec
+              : undefined,
           timestamp: m.created_at ? new Date(m.created_at).getTime() : Date.now(),
           images: imageStrings.length > 0 ? imageStrings : undefined,
           attachments: fileAttachments.length > 0 ? fileAttachments : undefined,
@@ -962,7 +998,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     })),
   setSelectedTier: (tier) => set({ selectedTier: tier }),
   setThinkingBudget: (budget) => set({ thinkingBudget: budget }),
-  setExecutionPolicy: (policy) => set({ executionPolicy: policy }),
+  setExecutionPolicy: (policy) => {
+    try {
+      localStorage.setItem('lg_execution_policy', policy);
+    } catch {}
+    set({ executionPolicy: policy });
+  },
   setModelState: (status, modelName, text) =>
     set({
       modelStatus: status,
@@ -1024,6 +1065,56 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return { messages: list };
       }
       return state;
+    }),
+
+  stampAssistantMessageMeta: (messageId, meta) =>
+    set((state) => {
+      const list = [...state.messages];
+      let idx = findAssistantIdx(list, messageId);
+      if (idx === -1 && messageId) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].role === 'assistant' && list[i].id.startsWith('assistant-')) {
+            list[i] = { ...list[i], id: messageId };
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx === -1) return state;
+      const cur = list[idx];
+      const next: ChatMessage = { ...cur };
+      if (meta.modelName && meta.modelName.trim()) next.modelName = meta.modelName.trim();
+      if (typeof meta.tokensPerSec === 'number' && meta.tokensPerSec > 0) {
+        next.tokensPerSec = meta.tokensPerSec;
+      }
+      if (typeof meta.outputTokens === 'number' && meta.outputTokens > 0) {
+        next.outputTokens = meta.outputTokens;
+      }
+      list[idx] = next;
+      const updatedSessions = state.sessions.map((s) =>
+        s.id === state.sessionId ? { ...s, messages: list } : s
+      );
+      return { messages: list, sessions: updatedSessions };
+    }),
+
+  updateThreadTitle: (threadId, title) =>
+    set((state) => {
+      if (!threadId || !title) return state;
+      return {
+        threads: state.threads.map((t) => (t.id === threadId ? { ...t, title } : t)),
+        sessions: state.sessions.map((s) => (s.id === threadId ? { ...s, title } : s)),
+      };
+    }),
+
+  pushThreadHistory: (threadId) =>
+    set((state) => {
+      if (!threadId) return state;
+      const sliced = state.threadHistory.slice(0, state.threadHistoryIndex + 1);
+      if (sliced[sliced.length - 1] === threadId) {
+        return { threadHistory: sliced, threadHistoryIndex: sliced.length - 1 };
+      }
+      const nextHist = [...sliced, threadId];
+      return { threadHistory: nextHist, threadHistoryIndex: nextHist.length - 1 };
     }),
 
   updateLastAssistantTool: (command, output, status = 'success', meta) =>
@@ -1677,6 +1768,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const remainingThreads = state.threads.filter((t) => t.id !== targetSessionId);
       const nextQueues = { ...state.messageQueues };
       delete nextQueues[targetSessionId];
+      const nextHistBase = state.threadHistory.filter((id) => id !== targetSessionId);
       if (remaining.length === 0) {
         const fallbackId = 'thread-' + Math.random().toString(36).substring(2, 9);
         return {
@@ -1694,8 +1786,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           swarmState: null,
           sessions: [{ id: fallbackId, title: 'New Thread', updated: 'Just now', messages: [] }],
           threads: remainingThreads,
+          threadHistory: [fallbackId],
+          threadHistoryIndex: 0,
         };
       }
+      const nextHist = nextHistBase.length > 0 ? nextHistBase : [remaining[0].id];
+      const clampedHistIdx = Math.min(state.threadHistoryIndex, nextHist.length - 1);
       if (state.sessionId === targetSessionId) {
         const nextId = remaining[0].id;
         const nextThread = remainingThreads.find((t) => t.id === nextId);
@@ -1715,9 +1811,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           swarmState: null,
           sessions: remaining,
           threads: remainingThreads,
+          threadHistory: nextHist,
+          threadHistoryIndex: Math.max(0, clampedHistIdx),
         };
       }
-      return { sessions: remaining, threads: remainingThreads, messageQueues: nextQueues };
+      return {
+        sessions: remaining,
+        threads: remainingThreads,
+        messageQueues: nextQueues,
+        threadHistory: nextHist,
+        threadHistoryIndex: Math.max(0, clampedHistIdx),
+      };
     });
   },
 
@@ -1738,6 +1842,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (
       !currentSession ||
       (currentSession.title !== 'New Thread' &&
+        currentSession.title !== 'New Conversation' &&
         currentSession.title !== 'New Project' &&
         currentSession.title !== 'Initial Thread')
     ) {

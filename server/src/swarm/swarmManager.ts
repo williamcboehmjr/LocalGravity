@@ -504,9 +504,9 @@ export class SwarmManager {
     if (action === 'models') {
       return {
         models: [
-          { name: 'strata-high', displayName: 'Strata Qwen 3.8 Flash-Next (High)', default: true },
-          { name: 'tabby-medium', displayName: 'TabbyAPI Medium Tier' },
-          { name: 'tabby-low', displayName: 'TabbyAPI Low Tier' },
+          { name: 'strata-high', displayName: 'Strata Qwen4 35B-A3B Unbound v1.4', default: true },
+          { name: 'strata-medium', displayName: 'Strata Orchestrator (Qwen4 Unbound v1.4)' },
+          { name: 'strata-inkling', displayName: 'Strata Inkling 2 Mini' },
         ],
       };
     }

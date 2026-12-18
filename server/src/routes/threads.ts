@@ -329,25 +329,37 @@ export function registerThreadRoutes(ctx: RouteContext): void {
       prompt: string;
       tier?: ModelTier;
       thinking_budget?: ThinkingBudget;
+      brain_provider?: 'strata' | 'google_ai_studio';
       google_model?: GoogleModelId;
+      images?: any[];
       attachments?: any[];
+      execution_policy?: 'always_proceed' | 'request_review' | 'ask_before_running';
+      executionPolicy?: 'always_proceed' | 'request_review' | 'ask_before_running';
     };
     if (activeAbortControllers.has(id)) {
       await stopGenerationHandler(id);
     }
-    if (body.google_model) {
-      applyBrainProviderUpdate({ selectedGoogleModel: body.google_model });
+    if (body.brain_provider || body.google_model) {
+      applyBrainProviderUpdate({
+        ...(body.brain_provider ? { provider: body.brain_provider } : {}),
+        ...(body.google_model ? { selectedGoogleModel: body.google_model } : {}),
+      });
     }
     const thread = db.getThread(id);
     const tier = body.tier || thread?.active_model_tier || 'high';
     const budget = body.thinking_budget || thread?.active_thinking_budget || 'fast';
+    const mergedAttachments = [
+      ...(Array.isArray(body.images) ? body.images : []),
+      ...(Array.isArray(body.attachments) ? body.attachments : []),
+    ];
 
     void handlePromptTurn({
       threadId: id,
       prompt: body.prompt,
       tier,
       thinkingBudget: budget,
-      attachments: body.attachments,
+      attachments: mergedAttachments,
+      executionPolicy: body.execution_policy || body.executionPolicy,
     }).catch((err) => {
       if (err?.name === 'AbortError' || err?.message?.toLowerCase().includes('abort')) return;
       console.error('[CentralBrain] Error in HTTP prompt turn:', err);

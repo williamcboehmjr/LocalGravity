@@ -16,6 +16,7 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
     hostRamTotalGb,
     tokensPerSec,
     lastSwapDurationMs,
+    loopEnabled,
     mcpServers,
     setMcpServers,
   } = useTelemetryStore();
@@ -23,10 +24,12 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
   const {
     isConnected,
     activeModelName,
+    modelStatus,
     apiBaseUrl,
     brainHost,
     brainPort,
     brainProvider,
+    selectedTier,
     selectedGoogleModel,
   } = useSessionStore();
 
@@ -54,9 +57,27 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
 
   const handlePrewarmSysRam = async () => {
     try {
-      await fetch(`${apiBaseUrl}/api/tabby/prewarm`, { method: 'POST' });
+      await fetch(`${apiBaseUrl}/api/engine/prewarm`, { method: 'POST' });
     } catch {}
   };
+
+  const activeLocalDisplay =
+    selectedTier === 'inkling' || selectedTier === 'inkling_orch'
+      ? 'Inkling 2 Mini'
+      : selectedTier === 'senior_dev'
+        ? 'Senior Dev 14B → Qwen4 Unbound v1.4'
+        : loopEnabled
+          ? 'Qwen4 Unbound v1.4 (Loop 2-Pass)'
+          : 'Qwen4 Unbound v1.4 Compact + MTP';
+
+  const activePillLabel =
+    brainProvider === 'google_ai_studio'
+      ? getGoogleModelOption(selectedGoogleModel).name
+      : activeModelName || activeLocalDisplay;
+
+  const isGpuStandby =
+    brainProvider !== 'google_ai_studio' &&
+    (modelStatus === 'idle' || activeModelName === 'offloaded' || activeModelName === 'gaming_locked');
 
   return (
     <div className="pt-2 border-t border-[#222225] text-xs shrink-0 select-none">
@@ -76,8 +97,8 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
           <div className="px-2 py-1.5 rounded-lg bg-[#131314] border border-[#242427] flex items-center justify-between">
             <div className="flex items-center gap-1.5 min-w-0">
               <Zap className="w-3 h-3 text-[#9A9A9E] shrink-0" />
-              <span className="font-mono text-[10px] text-[#E3E3E3] truncate" title={activeModelName}>
-                {activeModelName}
+              <span className="font-mono text-[10px] text-[#E3E3E3] truncate" title={activePillLabel}>
+                {activePillLabel}
               </span>
             </div>
             <span className="text-[10px] font-mono text-[#6E6E73] shrink-0 ml-1">
@@ -91,9 +112,13 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
               <div className="flex justify-between text-[10px] text-[#8E8E93] mb-0.5">
                 <span className="flex items-center gap-1">
                   <Cpu className="w-3 h-3" />
-                  <span>VRAM (Qwen4 35B-A3B)</span>
+                  <span className="truncate">
+                    {brainProvider === 'google_ai_studio'
+                      ? 'VRAM (Cloud API)'
+                      : `VRAM (${selectedTier === 'inkling' || selectedTier === 'inkling_orch' ? 'Inkling 2 Mini' : 'Qwen4 Unbound v1.4'})`}
+                  </span>
                 </span>
-                <span className="font-mono text-[#E3E3E3]">
+                <span className="font-mono text-[#E3E3E3] shrink-0">
                   {vramUsedGb.toFixed(1)} / {vramTotalGb.toFixed(0)} GB
                 </span>
               </div>
@@ -111,19 +136,33 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
                   <HardDrive className="w-3 h-3" />
                   <span>SysRAM Cache</span>
                 </span>
-                <span className="font-mono text-[#E3E3E3]">
-                  {hostRamUsedGb.toFixed(0)} / {hostRamTotalGb.toFixed(0)} GB
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[#E3E3E3]">
+                    {hostRamUsedGb.toFixed(0)} / {hostRamTotalGb.toFixed(0)} GB
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handlePrewarmSysRam}
+                    className="hover:text-[#E3E3E3] cursor-pointer"
+                    title="Pre-warm SysRAM Cache"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-1">
-                <div className="px-2 py-0.5 rounded text-[9.5px] font-mono flex items-center justify-between border bg-[#262629] border-[#3E3E44] text-[#E3E3E3]">
-                  <span className={`font-semibold ${brainProvider === 'google_ai_studio' ? 'text-sky-400' : 'text-emerald-400'}`}>
+                <div className="px-2 py-0.5 rounded text-[9.5px] font-mono flex items-center justify-between border bg-[#262629] border-[#3E3E44] text-[#E3E3E3] gap-1">
+                  <span className={`font-semibold truncate ${brainProvider === 'google_ai_studio' ? 'text-sky-400' : 'text-emerald-400'}`}>
                     {brainProvider === 'google_ai_studio'
                       ? `Google AI Studio (${getGoogleModelOption(selectedGoogleModel).name})`
-                      : 'Qwen4 35B-A3B Compact + MTP'}
+                      : activeLocalDisplay}
                   </span>
-                  <span className="text-[#9A9A9E]">
-                    {brainProvider === 'google_ai_studio' ? 'API Active' : 'VRAM Active'}
+                  <span className="text-[#9A9A9E] shrink-0">
+                    {brainProvider === 'google_ai_studio'
+                      ? 'API Active'
+                      : isGpuStandby
+                        ? 'Standby'
+                        : 'VRAM Active'}
                   </span>
                 </div>
               </div>
@@ -137,14 +176,6 @@ export const NodeStatusBadge: React.FC<NodeStatusBadgeProps> = ({ onOpenSettings
                 <Plug className="w-3 h-3" />
                 <span>MCP Servers</span>
               </span>
-              <button
-                type="button"
-                onClick={handlePrewarmSysRam}
-                className="hover:text-[#E3E3E3]"
-                title="Pre-warm SysRAM Cache"
-              >
-                <RefreshCw className="w-2.5 h-2.5" />
-              </button>
             </div>
             <div className="flex flex-wrap gap-1">
               {mcpServers.map((mcp) => (

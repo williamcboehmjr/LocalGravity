@@ -96,7 +96,7 @@ export function buildTurnSystemDirective(p: BuildSystemDirectiveParams): string 
         ? `- Local Dual-Model Orchestrator: Lead Senior Dev is Ollama "qwen2.5:14b" (Qwen 2.5 14B, 16K ctx) for conversation, hashing out ideas, and final prose; Coding Specialist is Strata "Qwen4 35B-A3B" (131K ctx) for deep codebase reads, edits, and build/test verification.\n` +
           `- Strata Root: "${strataDirNorm}"\n` +
           (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '')
-        : `- Strata Engine: Active on ${paths.strataUrl} serving "Qwen4 35B-A3B" (Compact Strata + PLE-Q8 + MTP + Vision) with 131K context and native vision.\n` +
+        : `- Strata Engine: Active on ${paths.strataUrl} serving "Qwen4 35B-A3B Unbound v1.4" (Compact Strata + PLE-Q8 + MTP + Vision) with 131K context and native vision.\n` +
           `- Strata Root: "${strataDirNorm}"\n` +
           (modelsDirNorm ? `- Local Models Directory: "${modelsDirNorm}"` : '');
 

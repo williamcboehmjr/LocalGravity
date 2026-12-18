@@ -18,6 +18,7 @@ import {
   PanelRightOpen,
   Maximize2,
   Minimize2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   LiveVisualCanvas,
@@ -55,19 +56,21 @@ type LiveStatus = 'connecting' | 'listening' | 'speaking' | 'thinking' | 'error'
 type LiveMode = 'grill_me' | 'general';
 
 const LIVE_MODELS = [
-  { id: 'gemini-4-live', label: 'Gemini 4 Live' },
-  { id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' },
-  { id: 'gemini-3.8-live-extended-thinking', label: 'Gemini 3.8 Live Thinking' },
+  { id: 'gemini-live-duplex-1', label: 'Gemini Live Duplex 1 (Full-Duplex)' },
+  { id: 'gemini-live-1', label: 'Gemini Live 1 (Turn-Based)' },
+  { id: 'gemini-4-live', label: 'Gemini 4 Live (Legacy)' },
 ];
 
 const LOCAL_LIVE_MODELS = [
-  { id: 'qwen2.5:14b', label: 'Qwen 2.5 14B (Senior Dev Local)' },
-  { id: 'dommymommy-12b', label: 'DommyMommy-12B (Unfiltered RP)' },
+  { id: 'minicpm-o-4.5', label: 'MiniCPM-o 4.5 (Unified Voice-to-Voice)' },
 ];
 
 const LIVE_VOICES = ['Aoede', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
-const LOCAL_LIVE_VOICES = ['Bella', 'Heart', 'Sky', 'Nicole', 'Adam', 'Michael', 'George'];
-const MALE_VOICE_NAMES = new Set(['Puck', 'Charon', 'Fenrir', 'Adam', 'Michael', 'George']);
+const LOCAL_LIVE_VOICES = [
+  { id: 'female', label: 'Female — Assistant' },
+  { id: 'male', label: 'Male — Senior Dev' },
+];
+const MALE_VOICE_NAMES = new Set(['male', 'Puck', 'Charon', 'Fenrir', 'Adam', 'Michael', 'George']);
 
 function isMaleVoiceName(voiceName: string): boolean {
   return MALE_VOICE_NAMES.has(voiceName);
@@ -119,17 +122,18 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
 }) => {
   const isLocalMode = brainProvider !== 'google_ai_studio';
   const [liveModel, setLiveModel] = useState<string>(
-    () => localStorage.getItem('lg_live_model') || 'gemini-4-live'
+    () => localStorage.getItem('lg_live_model_v2') || 'gemini-live-duplex-1'
   );
   const [localLiveModel, setLocalLiveModel] = useState<string>(
-    () => localStorage.getItem('lg_local_live_model_v2') || 'qwen2.5:14b'
+    () => localStorage.getItem('lg_local_live_model_v3') || 'minicpm-o-4.5'
   );
   const [voice, setVoice] = useState<string>(
     () => localStorage.getItem('lg_live_voice') || 'Aoede'
   );
-  const [localVoice, setLocalVoice] = useState<string>(
-    () => localStorage.getItem('lg_local_live_voice') || 'Bella'
-  );
+  const [localVoice, setLocalVoice] = useState<'female' | 'male'>(() => {
+    const saved = localStorage.getItem('lg_local_live_voice') || '';
+    return isMaleVoiceName(saved) ? 'male' : 'female';
+  });
   const effectiveModel = isLocalMode ? localLiveModel : liveModel;
   const effectiveVoice = isLocalMode ? localVoice : voice;
   const [mode, setMode] = useState<LiveMode>(
@@ -148,10 +152,13 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
         ? 'male'
         : 'female'
       : avatarGenderPref;
+  const resolvedAvatarGenderRef = useRef<AvatarGender>(resolvedAvatarGender);
+  resolvedAvatarGenderRef.current = resolvedAvatarGender;
   const [lastAvatarRigCommand, setLastAvatarRigCommand] = useState<LiveAvatarRigCommand | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const [status, setStatus] = useState<LiveStatus>('connecting');
-  const [activeModelName, setActiveModelName] = useState<string>(liveModel);
+  const [activeModelName, setActiveModelName] = useState<string>(effectiveModel);
   const [activeProjectName, setActiveProjectName] = useState<string>(projectName || 'Workspace');
   const [isMuted, setIsMuted] = useState(false);
   const [syncToChat, setSyncToChat] = useState(true);
@@ -301,7 +308,8 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       src.buffer = buf;
       src.connect(destination);
 
-      const startAt = Math.max(ctx.currentTime + 0.015, nextPlayTimeRef.current);
+      const leadIn = activeSourcesRef.current.size === 0 ? 0.04 : 0.015;
+      const startAt = Math.max(ctx.currentTime + leadIn, nextPlayTimeRef.current);
       nextPlayTimeRef.current = startAt + buf.duration;
       activeSourcesRef.current.add(src);
 
@@ -309,6 +317,11 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
         activeSourcesRef.current.delete(src);
         if (activeSourcesRef.current.size === 0) {
           setStatus((prev) => (prev === 'speaking' ? 'listening' : prev));
+          try {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(JSON.stringify({ type: 'PLAYBACK_DONE' }));
+            }
+          } catch {}
         }
       };
 
@@ -446,7 +459,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
         const qs = new URLSearchParams({
           model: effectiveModel,
           voice: effectiveVoice,
-          gender: resolvedAvatarGender,
+          gender: resolvedAvatarGenderRef.current,
           mode,
           googleSearch: '1',
         });
@@ -491,7 +504,10 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
               break;
             case 'LIVE_ERROR':
               setStatus('error');
-              setErrorMsg(msg.error || 'Gemini Live connection error');
+              setErrorMsg(
+                msg.error ||
+                  (isLocalMode ? 'Local Live connection error' : 'Gemini Live connection error')
+              );
               break;
             case 'LIVE_INTERRUPTED':
               stopAllPlayback();
@@ -597,9 +613,22 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           if (!cancelled) {
-            setStatus((prev) => (prev === 'error' ? prev : 'closed'));
+            if (!sessionReadyRef.current) {
+              setStatus((prev) => {
+                if (prev === 'error') return prev;
+                setErrorMsg(
+                  ev.reason ||
+                    (isLocalMode
+                      ? 'Local Live connection closed before becoming ready.'
+                      : 'Live connection closed before becoming ready.')
+                );
+                return 'error';
+              });
+            } else {
+              setStatus((prev) => (prev === 'error' ? prev : 'closed'));
+            }
           }
         };
 
@@ -636,8 +665,13 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
             const outLen = Math.max(1, Math.floor(input.length / ratio));
             const pcm = new Int16Array(outLen);
             for (let i = 0; i < outLen; i++) {
-              const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-              const s = Math.max(-1, Math.min(1, input[idx]));
+              const startIdx = Math.floor(i * ratio);
+              const endIdx = Math.min(input.length, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+              let sum = 0;
+              for (let j = startIdx; j < endIdx; j++) {
+                sum += input[j];
+              }
+              const s = Math.max(-1, Math.min(1, sum / (endIdx - startIdx)));
               pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
             }
 
@@ -661,7 +695,12 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       } catch (err: any) {
         if (!cancelled) {
           setStatus('error');
-          setErrorMsg(err?.message || 'Unable to connect to Gemini Live session.');
+          setErrorMsg(
+            err?.message ||
+              (isLocalMode
+                ? 'Unable to connect to Local Live session.'
+                : 'Unable to connect to Gemini Live session.')
+          );
         }
       }
     };
@@ -674,11 +713,11 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
     };
   }, [
     isOpen,
+    reconnectNonce,
     apiBaseUrl,
     isLocalMode,
     effectiveModel,
     effectiveVoice,
-    resolvedAvatarGender,
     mode,
     threadId,
     projectId,
@@ -815,7 +854,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
       className="fixed inset-0 z-[100] bg-[#040811] text-[#E8EAED] overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Gemini Live Voice Takeover"
+      aria-label={isLocalMode ? 'Local Live Voice Takeover' : 'Gemini Live Voice Takeover'}
     >
       {/* Defer 3D WebGL canvas while connecting so GPU VRAM/DWM stays fast during RAM->VRAM swap */}
       {status === 'connecting' ? (
@@ -840,7 +879,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
             </div>
             <div className="text-[11px] text-zinc-400">
               {isLocalMode
-                ? 'Keeping GPU free while hot-swapping from RAM → VRAM...'
+                ? 'Loading MiniCPM-o 4.5 into VRAM...'
                 : 'Establishing live voice link...'}
             </div>
           </div>
@@ -851,6 +890,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
           status={status}
           mode={mode}
           isMuted={isMuted}
+          isLocalMode={isLocalMode}
           splitActive={isArtifactVisible}
           avatarGender={resolvedAvatarGender}
           avatarRigCommand={lastAvatarRigCommand}
@@ -1019,7 +1059,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
             <div className="absolute right-0 top-12 w-72 rounded-2xl bg-[#11131A]/95 backdrop-blur-2xl border border-white/12 p-4 shadow-2xl space-y-3 z-30">
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-zinc-400">
-                  {isLocalMode ? 'Local Live Model (Ollama)' : 'Gemini Live Model'}
+                  {isLocalMode ? 'Local Live Model (MiniCPM-o 4.5)' : 'Gemini Live Model'}
                 </label>
                 <select
                   value={effectiveModel}
@@ -1027,10 +1067,10 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
                     const val = e.target.value;
                     if (isLocalMode) {
                       setLocalLiveModel(val);
-                      localStorage.setItem('lg_local_live_model_v2', val);
+                      localStorage.setItem('lg_local_live_model_v3', val);
                     } else {
                       setLiveModel(val);
-                      localStorage.setItem('lg_live_model', val);
+                      localStorage.setItem('lg_live_model_v2', val);
                     }
                   }}
                   className="w-full bg-black/50 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
@@ -1044,14 +1084,18 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-zinc-400">Voice</label>
+                <label className="block text-[11px] font-medium text-zinc-400">
+                  {isLocalMode ? 'Voice Reference' : 'Voice'}
+                </label>
                 <select
                   value={effectiveVoice}
                   onChange={(e) => {
                     const val = e.target.value;
                     if (isLocalMode) {
-                      setLocalVoice(val);
-                      localStorage.setItem('lg_local_live_voice', val);
+                      const nextLocal: 'female' | 'male' = val === 'male' ? 'male' : 'female';
+                      setLocalVoice(nextLocal);
+                      localStorage.setItem('lg_local_live_voice', nextLocal);
+                      localStorage.setItem('lg_local_live_gender', nextLocal);
                     } else {
                       setVoice(val);
                       localStorage.setItem('lg_live_voice', val);
@@ -1063,11 +1107,17 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
                   }}
                   className="w-full bg-black/50 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none cursor-pointer"
                 >
-                  {(isLocalMode ? LOCAL_LIVE_VOICES : LIVE_VOICES).map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
+                  {isLocalMode
+                    ? LOCAL_LIVE_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))
+                    : LIVE_VOICES.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
                 </select>
               </div>
 
@@ -1083,16 +1133,18 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
                     localStorage.setItem('lg_live_avatar_gender', val);
                     if (val === 'male' && !isMaleVoiceName(effectiveVoice)) {
                       if (isLocalMode) {
-                        setLocalVoice('Adam');
-                        localStorage.setItem('lg_local_live_voice', 'Adam');
+                        setLocalVoice('male');
+                        localStorage.setItem('lg_local_live_voice', 'male');
+                        localStorage.setItem('lg_local_live_gender', 'male');
                       } else {
                         setVoice('Puck');
                         localStorage.setItem('lg_live_voice', 'Puck');
                       }
                     } else if (val === 'female' && isMaleVoiceName(effectiveVoice)) {
                       if (isLocalMode) {
-                        setLocalVoice('Bella');
-                        localStorage.setItem('lg_local_live_voice', 'Bella');
+                        setLocalVoice('female');
+                        localStorage.setItem('lg_local_live_voice', 'female');
+                        localStorage.setItem('lg_local_live_gender', 'female');
                       } else {
                         setVoice('Aoede');
                         localStorage.setItem('lg_live_voice', 'Aoede');
@@ -1137,10 +1189,18 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
         }`}
       >
         {/* Error / Fallback / Tool / Status Whispers */}
-        {errorMsg && (
+        {(errorMsg || status === 'error' || status === 'closed') && (
           <div className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-rose-950/80 backdrop-blur-xl border border-rose-500/35 text-rose-200 text-xs shadow-lg">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{errorMsg}</span>
+            <span>{errorMsg || 'Live session disconnected.'}</span>
+            <button
+              type="button"
+              onClick={() => setReconnectNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Reconnect</span>
+            </button>
           </div>
         )}
 
@@ -1203,7 +1263,7 @@ export const GoLiveOverlay: React.FC<GoLiveOverlayProps> = ({
             />
             <button
               type="submit"
-              disabled={!textDraft.trim() || status === 'connecting' || status === 'error'}
+              disabled={!textDraft.trim() || status === 'connecting' || status === 'error' || status === 'closed'}
               className="p-1.5 rounded-full text-[#8AB4F8] hover:bg-white/10 disabled:opacity-35 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />

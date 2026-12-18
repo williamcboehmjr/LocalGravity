@@ -7,6 +7,8 @@ import {
   isStrataOrchestratorTier,
   isSeniorDevOrchestratorTier,
 } from '../tabby/tabbyEngine.js';
+import { TIER_SPECS } from '../tabby/modelSpecs.js';
+import { GOOGLE_MODEL_SPECS } from '../google/googleAiEngine.js';
 import {
   SENIOR_DEV_MALE_FINAL_PROSE_PERSONA,
   SENIOR_DEV_PERSONA_END_MARKER,
@@ -203,6 +205,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
     tier: ModelTier;
     thinkingBudget: ThinkingBudget;
     attachments?: any[];
+    executionPolicy?: 'always_proceed' | 'request_review' | 'ask_before_running';
   }) {
     const promptStr = typeof params.prompt === 'string' ? params.prompt : '';
     let thread = db.getThread(params.threadId);
@@ -215,10 +218,16 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
         active_model_tier: params.tier,
         active_thinking_budget: params.thinkingBudget,
       });
-    } else if (thread.title === 'New Thread' || thread.title === 'Initial Thread') {
+    } else if (
+      thread.title === 'New Thread' ||
+      thread.title === 'Initial Thread' ||
+      thread.title === 'New Conversation' ||
+      thread.title === 'New Project'
+    ) {
       const cleanTitle = promptStr.replace(/\s+/g, ' ').trim().slice(0, 44);
       if (cleanTitle) {
         thread = db.updateThread(thread.id, { title: cleanTitle }) || thread;
+        broadcastSync({ type: 'THREAD_UPDATED', payload: { thread } });
       }
     }
 
@@ -238,6 +247,20 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       Boolean(slashInfo.preferredWorkflow) ||
       (studioCfg.studioMode && !slashInfo.command);
 
+    const brainProviderCfg = tabby.getBrainProviderConfig?.() || { provider: 'strata' as const };
+    const resolvedModelDisplayName =
+      brainProviderCfg.provider === 'google_ai_studio'
+        ? tabby.getBrainProviderPublicConfig?.().activeDisplayName ||
+          (brainProviderCfg.selectedGoogleModel
+            ? GOOGLE_MODEL_SPECS[brainProviderCfg.selectedGoogleModel]?.displayName
+            : undefined) ||
+          'Gemini 4'
+        : isComfyStudioTurn
+          ? effectiveCompanionBrain === 'ollama_vision'
+            ? `ComfyUI Vision (${effectiveOllamaModel} → ${studioCfg.defaultWorkflow})`
+            : `ComfyUI Studio (${studioCfg.defaultWorkflow})`
+          : TIER_SPECS[params.tier]?.displayName || 'Qwen4 35B-A3B Unbound v1.4';
+
     const userMsg = db.createMessage({
       thread_id: thread.id,
       role: 'user',
@@ -249,6 +272,7 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       role: 'assistant',
       content: '',
       thinking_content: '',
+      model_name: resolvedModelDisplayName,
     });
     db.beginStreamingMessage(assistantMsg.id, thread.id);
     db.updateThread(thread.id, {
@@ -278,13 +302,6 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       send,
     });
     const emitPhase = phaseEmitter.emit.bind(phaseEmitter);
-
-    const brainProviderCfg = tabby.getBrainProviderConfig?.() || { provider: 'strata' as const };
-    const resolvedModelDisplayName = isComfyStudioTurn
-      ? effectiveCompanionBrain === 'ollama_vision'
-        ? `ComfyUI Vision (${effectiveOllamaModel} → ${studioCfg.defaultWorkflow})`
-        : `ComfyUI Studio (${studioCfg.defaultWorkflow})`
-      : tabby.resolveDiskModelName?.(params.tier) || 'qwen4-35b-a3b';
 
     send({
       type: 'TURN_STARTED',
@@ -382,11 +399,24 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           },
         });
         db.finalizeStreamingMessage(assistantMsg.id);
+        db.updateMessageMeta(assistantMsg.id, {
+          model_name: resolvedModelDisplayName,
+          output_tokens: Math.ceil(summaryNote.length / 4),
+        });
         const updatedThread = db.updateThread(thread.id, { status: 'idle' });
         emitPhase('completed', 'Completed');
         send({
           type: 'TURN_COMPLETED',
-          payload: { threadId: thread.id, messageId: assistantMsg.id, thread: updatedThread, final_content: summaryNote },
+          payload: {
+            threadId: thread.id,
+            messageId: assistantMsg.id,
+            message_id: assistantMsg.id,
+            thread: updatedThread,
+            final_content: summaryNote,
+            active_model: resolvedModelDisplayName,
+            brain_provider: brainProviderCfg.provider,
+            telemetry: tabby.getTelemetry(),
+          },
         });
         return;
       }
@@ -427,11 +457,24 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
           },
         });
         db.finalizeStreamingMessage(assistantMsg.id);
+        db.updateMessageMeta(assistantMsg.id, {
+          model_name: resolvedModelDisplayName,
+          output_tokens: Math.ceil(reloadNote.length / 4),
+        });
         const updatedThread = db.updateThread(thread.id, { status: 'idle' });
         emitPhase('completed', 'Completed');
         send({
           type: 'TURN_COMPLETED',
-          payload: { threadId: thread.id, messageId: assistantMsg.id, thread: updatedThread, final_content: reloadNote },
+          payload: {
+            threadId: thread.id,
+            messageId: assistantMsg.id,
+            message_id: assistantMsg.id,
+            thread: updatedThread,
+            final_content: reloadNote,
+            active_model: resolvedModelDisplayName,
+            brain_provider: brainProviderCfg.provider,
+            telemetry: tabby.getTelemetry(),
+          },
         });
         return;
       }
@@ -449,7 +492,12 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       const activePreset = harness.getActivePreset?.() || 'standard';
       const presetDirective = harness.getPresetDirective?.(activePreset) || '';
       const pluginDirectives = harness.compileActivePluginDirectives?.(project.root_path) || '';
-      const combinedModeDirective = [slashInfo.modeDirective, presetDirective, pluginDirectives]
+      const policyDirective =
+        params.executionPolicy === 'request_review' || params.executionPolicy === 'ask_before_running'
+          ? '=== PLAN REVIEW POLICY ACTIVE (ASK BEFORE RUNNING) ===\n' +
+            'The user has enabled Plan Review / Ask Before Running. Before performing mutating file edits (`write_file`, `edit_file`) or destructive/mutating shell commands, present your concise plan and ask the user for confirmation unless their latest message explicitly approves proceeding.'
+          : '';
+      const combinedModeDirective = [slashInfo.modeDirective, presetDirective, pluginDirectives, policyDirective]
         .filter(Boolean)
         .join('\n\n');
 
@@ -1696,6 +1744,11 @@ export function createPromptTurnHandler(deps: PromptTurnDeps) {
       }
 
       const endTelemetry = tabby.getTelemetry();
+      db.updateMessageMeta(assistantMsg.id, {
+        model_name: resolvedModelDisplayName,
+        tokens_per_sec: endTelemetry.lastGenTokPerSec || endTelemetry.tokensPerSec || 0,
+        output_tokens: cumulativeOutputTokens,
+      });
       emitPhase('completed', 'Completed');
       send({
         type: 'TURN_COMPLETED',

@@ -625,7 +625,7 @@ export function registerGeminiLiveRoutes(deps: {
 
   app.get('/ws/gemini-live', { websocket: true }, (clientSocket, req) => {
     const query = (req.query || {}) as Record<string, string | undefined>;
-    const requestedModel = (query.model || 'gemini-4-live').trim() || 'gemini-4-live';
+    const requestedModel = (query.model || 'gemini-live-duplex-1').trim() || 'gemini-live-duplex-1';
     const voice = (query.voice || 'Aoede').trim() || 'Aoede';
     const gender: PersonaGender = resolvePersonaGender(query.gender, voice);
     const mode: LiveMode = query.mode === 'general' ? 'general' : 'grill_me';
@@ -708,15 +708,22 @@ export function registerGeminiLiveRoutes(deps: {
       upstreamWs = ws;
 
       const tryFallbackIfEligible = (reason: string): boolean => {
-        if (!clientClosed && !setupCompleted && !didFallback && targetModel === 'gemini-4-live') {
+        if (
+          !clientClosed &&
+          !setupCompleted &&
+          !didFallback &&
+          (targetModel === 'gemini-live-duplex-1' || targetModel === 'gemini-4-live')
+        ) {
           didFallback = true;
+          const fallbackModel =
+            targetModel === 'gemini-live-duplex-1' ? 'gemini-live-1' : 'gemini-3.8-live';
           sendClient({
             type: 'LIVE_FALLBACK',
-            from: 'gemini-4-live',
-            to: 'gemini-3.8-live',
+            from: targetModel,
+            to: fallbackModel,
             reason,
           });
-          connectUpstream('gemini-3.8-live');
+          connectUpstream(fallbackModel);
           return true;
         }
         return false;

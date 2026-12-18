@@ -8,8 +8,17 @@ import {
   CheckCircle2,
   Sparkles,
 } from 'lucide-react';
-import { useSessionStore } from '../../store/useSessionStore';
+import { useSessionStore, getGoogleModelOption } from '../../store/useSessionStore';
 import { ModelTier } from '../../types/protocol';
+
+const TIER_BADGE_LABELS: Record<string, string> = {
+  high: 'Qwen4 Unbound v1.4',
+  medium: 'Orch: Qwen4 Unbound v1.4',
+  low: 'Orch: Qwen4 Unbound v1.4',
+  inkling: 'Inkling 2 Mini',
+  inkling_orch: 'Orch: Inkling 2 Mini',
+  senior_dev: 'Senior Dev → Qwen4 v1.4',
+};
 
 interface AutomationItem {
   id: string;
@@ -32,12 +41,13 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
   onClose,
   onRunAutomationNow,
 }) => {
-  const { apiBaseUrl } = useSessionStore();
+  const { apiBaseUrl, brainProvider, selectedGoogleModel } = useSessionStore();
   const [automations, setAutomations] = useState<AutomationItem[]>([]);
   const [isCreating, setIsCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [newCron, setNewCron] = useState('0 9 * * *');
   const [newPrompt, setNewPrompt] = useState('/goal ');
+  const [newTier, setNewTier] = useState<ModelTier>('high');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const loadAutomations = async () => {
@@ -68,7 +78,7 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
           name: newName.trim(),
           cron: newCron.trim() || '0 9 * * *',
           prompt: newPrompt.trim(),
-          tier: 'high',
+          tier: newTier,
           enabled: true,
         }),
       });
@@ -141,7 +151,11 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
           <div className="flex items-center justify-between">
             <p className="text-[11.5px] text-[#9AA0A6]">
               Configure standing background automations executed by{' '}
-              <strong className="text-[#E8EAED]">Strata • Qwen4 35B-A3B</strong>.
+              <strong className="text-[#E8EAED]">
+                {brainProvider === 'google_ai_studio'
+                  ? `Google AI • ${getGoogleModelOption(selectedGoogleModel).name}`
+                  : 'Strata • Qwen4 35B-A3B Unbound v1.4'}
+              </strong>.
             </p>
             <button
               type="button"
@@ -195,6 +209,23 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
                 />
               </div>
 
+              <div className="space-y-1">
+                <label className="text-[10px] text-[#80868B] uppercase tracking-wider">
+                  Model Tier
+                </label>
+                <select
+                  value={newTier}
+                  onChange={(e) => setNewTier(e.target.value as ModelTier)}
+                  className="w-full bg-[#18191C] border border-[#2C2E33] rounded-lg px-2.5 py-1.5 text-xs text-[#E8EAED] outline-none focus:border-[#8AB4F8] cursor-pointer"
+                >
+                  <option value="high">Qwen4 Unbound v1.4</option>
+                  <option value="medium">Orchestrator - Qwen4 Unbound v1.4</option>
+                  <option value="inkling">Inkling 2 Mini</option>
+                  <option value="inkling_orch">Orchestrator - Inkling 2 Mini</option>
+                  <option value="senior_dev">Senior Dev 14B → Qwen4 Unbound v1.4</option>
+                </select>
+              </div>
+
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -216,13 +247,18 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
 
           {/* List of Automations */}
           <div className="space-y-2">
+            {automations.length === 0 && (
+              <div className="p-4 rounded-xl bg-[#111214] border border-[#24262B] text-center text-[11.5px] text-[#80868B]">
+                No scheduled automations yet. Click <span className="text-[#E8EAED] font-medium">New Schedule</span> above to create one.
+              </div>
+            )}
             {automations.map((item) => (
               <div
                 key={item.id}
                 className="p-3 rounded-xl bg-[#1B1C20] border border-[#282A2F] flex items-start justify-between gap-3"
               >
                 <div className="space-y-1 min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-semibold text-[#E8EAED] text-xs truncate">
                       {item.name}
                     </span>
@@ -230,12 +266,19 @@ export const AutomationsModal: React.FC<AutomationsModalProps> = ({
                       {item.cron}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#111214] border border-[#2C2E33] font-mono text-[10px] text-[#8AB4F8]">
-                      Qwen4 35B-A3B
+                      {brainProvider === 'google_ai_studio'
+                        ? getGoogleModelOption(selectedGoogleModel).shortName
+                        : TIER_BADGE_LABELS[item.tier] || 'Qwen4 Unbound v1.4'}
                     </span>
                   </div>
                   <div className="font-mono text-[11px] text-[#9AA0A6] truncate">
                     {item.prompt}
                   </div>
+                  {item.lastRunAt && (
+                    <div className="text-[10px] text-[#6E6E73]">
+                      Last run: {new Date(item.lastRunAt).toLocaleString()}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">

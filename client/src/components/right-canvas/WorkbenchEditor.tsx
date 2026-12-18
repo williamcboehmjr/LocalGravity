@@ -123,7 +123,18 @@ export const WorkbenchEditor: React.FC = () => {
       );
       if (res.ok) {
         const data = await res.json();
-        if (data.files) setWorkspaceFiles(data.files);
+        if (data.files) {
+          setWorkspaceFiles(data.files);
+          if (!useArtifactStore.getState().activeFileContent && !useArtifactStore.getState().activeFilePath) {
+            const readme = data.files.find(
+              (f: any) => f.type === 'file' && /^readme\.md$/i.test(String(f.path || ''))
+            );
+            const fallbackFile = readme || data.files.find((f: any) => f.type === 'file');
+            if (fallbackFile?.path) {
+              void loadFile(fallbackFile.path);
+            }
+          }
+        }
       }
     } catch {}
   };
@@ -146,8 +157,8 @@ export const WorkbenchEditor: React.FC = () => {
 
   useEffect(() => {
     loadWorkspaceFiles();
-    if (!activeFileContent) {
-      loadFile(activeFilePath || 'README.md');
+    if (!activeFileContent && activeFilePath) {
+      loadFile(activeFilePath);
     }
   }, [workspacePath, apiBaseUrl]);
 
@@ -192,6 +203,12 @@ export const WorkbenchEditor: React.FC = () => {
   };
 
   const onlyFiles = workspaceFiles.filter((f) => f.type === 'file');
+  const normActivePath = (activeFilePath || '').replace(/\\/g, '/');
+  const matchedFile = onlyFiles.find((f) => {
+    const fp = f.path.replace(/\\/g, '/');
+    return fp === normActivePath || normActivePath.endsWith(`/${fp}`);
+  });
+  const selectValue = matchedFile ? matchedFile.path : activeFilePath || '';
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#131314]">
@@ -200,11 +217,14 @@ export const WorkbenchEditor: React.FC = () => {
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <FileCode2 className="w-4 h-4 text-[#8AB4F8] shrink-0" />
           <select
-            value={activeFilePath}
+            value={selectValue}
             onChange={(e) => loadFile(e.target.value)}
             className="bg-[#1E1E20] border border-[#2C2C30] focus:border-[#8AB4F8] rounded-lg px-2 py-1 text-xs font-mono text-[#E3E3E3] outline-none truncate max-w-[220px]"
           >
-            {onlyFiles.length === 0 && <option value="README.md">README.md</option>}
+            {!matchedFile && activeFilePath && (
+              <option value={activeFilePath}>{activeFilePath}</option>
+            )}
+            {onlyFiles.length === 0 && !activeFilePath && <option value="">No files loaded</option>}
             {onlyFiles.map((f) => (
               <option key={f.path} value={f.path}>
                 {f.path}

@@ -156,7 +156,7 @@ export function parseAntigravitySlashCommand(rawPrompt: string): SlashCommandPar
         cleanPrompt: body || 'Verify the active multimodal vision pipeline and inspect the current desktop screen.',
         modeDirective:
           '=== SLASH COMMAND ACTIVE: /vision (MULTIMODAL VISION & SCREEN INSPECTOR) ===\n' +
-          'Call `capture_screen`, `inspect_window`, or `inspect_models` with `{"action": "test_vision"}` to inspect the live visual state using the active brain provider (Google AI Studio Gemini multimodal vision or local Strata Qwen 3.8 Flash-Next Vision on port 8080), and report the exact visual findings.',
+          'Call `capture_screen`, `inspect_window`, or `inspect_models` with `{"action": "test_vision"}` to inspect the live visual state using the active brain provider (Google AI Studio Gemini multimodal vision or local Strata Qwen4 35B-A3B Unbound v1.4 Vision on port 8080), and report the exact visual findings.',
         maxToolSteps: 15,
         maxAutoContinues: 1,
         subagentRole: 'Vision Specialist',

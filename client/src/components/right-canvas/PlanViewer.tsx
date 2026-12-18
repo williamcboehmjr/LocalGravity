@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -17,7 +17,12 @@ import { useSessionStore } from '../../store/useSessionStore';
 
 interface PlanViewerProps {
   onProceedPlan?: (prompt: string) => void;
-  onSyncArtifact?: (doc: ArtifactDocType, content: string) => void;
+  onSyncArtifact?: (
+    doc: ArtifactDocType,
+    content: string,
+    artifactId?: string,
+    artifactType?: string
+  ) => void;
 }
 
 export const PlanViewer: React.FC<PlanViewerProps> = ({ onProceedPlan, onSyncArtifact }) => {
@@ -41,8 +46,18 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({ onProceedPlan, onSyncArt
   const [isEditing, setIsEditing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [feedbackText, setFeedbackText] = useState('');
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, []);
 
   const htmlArtifacts = artifacts.filter((a) => a.type === 'html');
+  const customDocArtifacts = artifacts.filter(
+    (a) => a.type !== 'plan' && a.type !== 'walkthrough' && a.type !== 'task' && a.type !== 'html'
+  );
   const selectedHtmlArtifact: ArtifactRecord | undefined = htmlArtifacts.find(
     (a) => a.id === activeArtifactDoc || a.id === activeArtifactId
   );
@@ -80,7 +95,16 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({ onProceedPlan, onSyncArt
     if (activeRecord) {
       upsertArtifact({ ...activeRecord, content: val, updatedAt: Date.now() });
     }
-    onSyncArtifact?.(activeArtifactDoc, val);
+    if (onSyncArtifact) {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      const docSnap = activeArtifactDoc;
+      const idSnap = activeRecord?.id;
+      const typeSnap = activeRecord?.type;
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null;
+        onSyncArtifact(docSnap, val, idSnap, typeSnap);
+      }, 400);
+    }
   };
 
   const handleCopy = () => {
@@ -206,6 +230,26 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({ onProceedPlan, onSyncArt
               <span className="truncate max-w-[110px]">{ha.title || `${ha.id}.html`}</span>
             </button>
           ))}
+
+          {customDocArtifacts.map((ca) => (
+            <button
+              key={ca.id}
+              type="button"
+              onClick={() => {
+                setActiveArtifactId(ca.id);
+                setActiveArtifactDoc(ca.id);
+                setIsEditing(false);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer shrink-0 ${
+                activeRecord?.id === ca.id
+                  ? 'bg-[#242529] text-[#E8EAED] border border-[#34363C]'
+                  : 'text-[#8E8E93] hover:text-[#E8EAED] hover:bg-[#1C1D20]'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5 text-amber-400" />
+              <span className="truncate max-w-[120px]">{ca.title || ca.id}</span>
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -304,6 +348,14 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({ onProceedPlan, onSyncArt
             onChange={(e) => handleContentChange(e.target.value)}
             className="flex-1 w-full bg-[#0E0F11] border border-[#2C2D32] focus:border-[#8AB4F8] rounded-xl p-3 font-mono text-xs text-[#E8EAED] outline-none resize-none leading-relaxed"
           />
+        </div>
+      ) : !activeContent.trim() ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2 text-[#8E8E93]">
+          <FileText className="w-7 h-7 text-[#5F6368]" />
+          <div className="text-xs font-medium text-[#E3E3E3]">No content in {activeArtifactDoc} yet</div>
+          <div className="text-[11px] max-w-xs text-[#6E6E73]">
+            Plans, walkthroughs, reports, and HTML previews created by the agent appear here automatically.
+          </div>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-4 prose prose-invert prose-sm max-w-none text-[#E3E3E3] leading-relaxed">

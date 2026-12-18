@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import YAML from 'yaml';
 import { LlamaMoESidecar } from './llamaSidecar.js';
+import { MiniCpmLiveWorker } from '../voice/minicpmLiveWorker.js';
 import { getPathsConfig } from '../core/pathsConfig.js';
 import {
   InferenceError,
@@ -740,6 +741,7 @@ export class TabbyEngine implements InferenceBackend {
       return false;
     }
     console.log('[TabbyEngine] Wake requested');
+    await MiniCpmLiveWorker.unloadIfActive().catch(() => {});
     return SwarmTurnScheduler.getInstance().acquireGpuTurn(0, 'wake:gpu', async () => {
       if (isStrataTier(this.activeTier)) {
         const sidecar = this.getSidecar();

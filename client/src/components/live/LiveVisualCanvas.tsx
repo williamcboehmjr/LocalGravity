@@ -13,6 +13,7 @@ interface LiveVisualCanvasProps {
   status: 'connecting' | 'listening' | 'speaking' | 'thinking' | 'error' | 'closed';
   mode: 'grill_me' | 'general';
   isMuted: boolean;
+  isLocalMode?: boolean;
   splitActive?: boolean;
   avatarGender?: AvatarGender;
   avatarRigCommand?: LiveAvatarRigCommand | null;
@@ -378,6 +379,7 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
   status,
   mode,
   isMuted,
+  isLocalMode = false,
   splitActive = false,
   avatarGender = 'female',
   avatarRigCommand = null,
@@ -393,6 +395,7 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
     status,
     mode,
     isMuted,
+    isLocalMode,
     splitActive,
     avatarGender,
     avatarRigCommand,
@@ -402,6 +405,7 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
     status,
     mode,
     isMuted,
+    isLocalMode,
     splitActive,
     avatarGender,
     avatarRigCommand,
@@ -415,7 +419,7 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
     if (!ctx) return;
 
     let lastRigCmdId: string | null = null;
-    let prevNowMs = performance.now();
+    let lastRenderedMs = performance.now();
 
     const particles: Particle[] = Array.from({ length: 40 }, (_, idx) => ({
       angle: (idx / 40) * Math.PI * 2 + Math.random() * 0.3,
@@ -448,8 +452,8 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
       return threeSceneRef.current;
     };
 
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const resize = (localMode: boolean) => {
+      const dpr = localMode ? 1 : Math.min(window.devicePixelRatio || 1, 2);
       const rect = hudCanvas.getBoundingClientRect();
       const w = Math.max(1, Math.floor(rect.width * dpr));
       const h = Math.max(1, Math.floor(rect.height * dpr));
@@ -457,6 +461,7 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
         hudCanvas.width = w;
         hudCanvas.height = h;
       }
+      return dpr;
     };
 
     const drawLiquidBlob = (
@@ -502,21 +507,25 @@ export const LiveVisualCanvas: React.FC<LiveVisualCanvasProps> = ({
     };
 
     const renderFrame = (nowMs: number) => {
-      resize();
       const {
         visualStyle: style,
         status: st,
         mode: liveMode,
         isMuted: muted,
+        isLocalMode: localMode,
         splitActive: isSplit,
         avatarGender: gender,
         avatarRigCommand: rigCmd,
       } = propsRef.current;
 
-      const dt = (nowMs - prevNowMs) * 0.001;
-      prevNowMs = nowMs;
+      if (localMode && nowMs - lastRenderedMs < 32) {
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = resize(localMode);
+      const dt = (nowMs - lastRenderedMs) * 0.001;
+      lastRenderedMs = nowMs;
       const w = hudCanvas.width;
       const h = hudCanvas.height;
       const targetSplit = isSplit && w >= 768 * dpr ? 1 : 0;
